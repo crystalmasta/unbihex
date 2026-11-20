@@ -8,7 +8,7 @@ import { announceUpdate } from "../features/app-update/index.js";
 
 export function listenBackend() {
   onBackendEvent("state-changed", () => {
-    if (!store.busy) refresh();
+    if (!store.busy) refresh().catch(() => {});
   });
   onBackendEvent("ping-result", (e) => applyPingResult(e.payload));
   onBackendEvent("toast", (e) => toast(String(e.payload), "error"));
