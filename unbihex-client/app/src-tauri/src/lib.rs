@@ -908,6 +908,7 @@ async fn save_logs(app: AppHandle, state: State<'_, AppState>) -> Result<Option<
 async fn relaunch_admin(app: AppHandle, state: State<'_, AppState>, autostart: Option<bool>) -> Result<(), String> {
     #[cfg(desktop)]
     {
+        let _op = state.op.lock().await;
         do_disconnect(&app, &state.client).await;
         #[cfg(windows)]
         let r = if autostart == Some(true) {
@@ -1405,11 +1406,11 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("unbihex"));
             #[cfg(target_os = "android")]
-            let owner = android_vpn::owner(&dir);
+            let owner = android_vpn::owner(&dir)?;
             #[cfg(target_os = "android")]
             let client = owner.client.clone();
             #[cfg(not(target_os = "android"))]
-            let client = Arc::new(Client::open(&dir));
+            let client = Arc::new(Client::open(&dir)?);
             #[cfg(target_os = "android")]
             android_vpn::attach(owner, app.handle().clone());
             logs::set_level(&level, &client.settings().log_level);

@@ -616,7 +616,7 @@ mod tests {
     #[test]
     fn the_client_switches_and_restores_with_the_detection() {
         let dir = std::env::temp_dir().join(format!("unbihex-wl-{}", Uuid::new_v4()));
-        let c = Client::open(&dir);
+        let c = Client::open(&dir).unwrap();
         let t = c.create_template("Обход", Vec::new()).unwrap();
         let mut s = c.settings();
         s.whitelist_template = Some(t.id);
@@ -633,7 +633,10 @@ mod tests {
         assert_eq!(c.settings().auto_template, Some(t.id));
         assert!(c.snapshot().whitelist.active);
         // Survives a restart: the saved choice is in state.json.
-        let c2 = Client::open(&dir);
+        let copy = std::env::temp_dir().join(format!("unbihex-wl-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::copy(dir.join("state.json"), copy.join("state.json")).unwrap();
+        let c2 = Client::open(&copy).unwrap();
         assert!(c2.snapshot().whitelist.saved.is_some());
         assert!(c2.sync_whitelist().unwrap().is_none());
         c.whitelist.record(NetState::Normal);

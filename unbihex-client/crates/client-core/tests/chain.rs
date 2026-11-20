@@ -32,7 +32,7 @@ fn tmp() -> std::path::PathBuf {
 
 /// A client with manual servers `names`, in order.
 async fn client_with(names: &[&str]) -> (Client, Vec<Uuid>) {
-    let c = Client::open(tmp());
+    let c = Client::open(tmp()).unwrap();
     let text: Vec<String> = names
         .iter()
         .map(|n| link(&format!("{n}.example"), n))
@@ -447,7 +447,7 @@ async fn pasted_json_chains_servers_and_refuses_a_missing_first_server() {
         vless_xray("entry", "a.example", None)
     ]})
     .to_string();
-    let c = Client::open(tmp());
+    let c = Client::open(tmp()).unwrap();
     c.add_input(&body).await.unwrap();
     let snap = c.snapshot();
     let b = snap.servers.iter().find(|s| s.host == "b.example").unwrap();
@@ -534,7 +534,7 @@ async fn cert_probe_is_refused_behind_a_chain() {
 
 /// A client with servers at 127.0.0.1: `ports` in order, named s0, s1, ...
 async fn local_client(ports: &[u16]) -> (Client, Vec<Uuid>) {
-    let c = Client::open(tmp());
+    let c = Client::open(tmp()).unwrap();
     let text: Vec<String> = ports
         .iter()
         .enumerate()

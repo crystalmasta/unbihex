@@ -95,7 +95,7 @@ fn pin(c: &Client) -> Option<String> {
 async fn a_changed_certificate_is_an_error_and_never_silently_repinned() {
     let (port, acc, hash1) = tls_server().await;
     let (url, body) = sub_server(link(port)).await;
-    let c = Client::open(tmp());
+    let c = Client::open(tmp()).unwrap();
     let r = c.add_input(&url).await.unwrap();
     assert_eq!((r.subscriptions, r.servers), (1, 1), "{:?}", r.errors);
     let sub = c.snapshot().subscriptions[0].id;
@@ -160,7 +160,7 @@ async fn a_changed_certificate_is_an_error_and_never_silently_repinned() {
 async fn a_manual_pin_survives_updates_and_a_mismatch_reads_as_changed() {
     let (port, acc, hash1) = tls_server().await;
     let (url, _body) = sub_server(link(port)).await;
-    let c = Client::open(tmp());
+    let c = Client::open(tmp()).unwrap();
     c.add_input(&url).await.unwrap();
     let sub = c.snapshot().subscriptions[0].id;
     let id = c.snapshot().servers[0].id;
@@ -182,7 +182,7 @@ async fn trust_all_pins_manual_and_subscription_servers_but_only_candidates() {
     let (p_man, _a2, h_man) = tls_server().await;
     let (p_done, _a3, _h3) = tls_server().await;
     let (url, _body) = sub_server(link(p_sub)).await;
-    let c = Client::open(tmp());
+    let c = Client::open(tmp()).unwrap();
     c.add_input(&url).await.unwrap();
     c.add_input(&link(p_man)).await.unwrap();
     c.add_input(&link(p_done)).await.unwrap();
