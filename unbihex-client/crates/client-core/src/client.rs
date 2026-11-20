@@ -71,25 +71,40 @@ pub struct Client {
 /// The saved state, and whether it must be saved right away: it lacked the LAN
 /// password (a new one was generated, LAN devices must keep working after a
 /// restart) or had the old auto-select marks (now a template).
-fn load(path: &Path) -> (AppData, bool) {
-    let parsed = std::fs::read(path).map(|bytes| {
-        serde_json::from_slice::<serde_json::Value>(&bytes).and_then(|v| {
-            let fresh = v.pointer("/settings/lan_password").is_none();
-            serde_json::from_value::<AppData>(v.clone()).map(|mut d| {
-                let migrated = d.migrate_marks(&v) | d.settings.migrate_fragment();
-                (d, fresh || migrated)
-            })
+fn load(path: &Path) -> Result<(AppData, bool)> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((AppData::default(), false)),
+        Err(e) => return Err(e.into()),
+    };
+    let parsed = serde_json::from_slice::<serde_json::Value>(&bytes).and_then(|v| {
+        let fresh = v.pointer("/settings/lan_password").is_none();
+        serde_json::from_value::<AppData>(v.clone()).map(|mut d| {
+            let migrated = d.migrate_marks(&v) | d.settings.migrate_fragment();
+            (d, fresh || migrated)
         })
     });
     match parsed {
-        Ok(Ok(x)) => x,
-        Ok(Err(e)) => {
+        Ok(state) => Ok(state),
+        Err(e) => {
+            std::fs::copy(path, path.with_extension("json.bak"))?;
             tracing::error!("state file is damaged ({e}); a backup is kept as state.json.bak");
-            let _ = std::fs::copy(path, path.with_extension("json.bak"));
-            (AppData::default(), false)
+            Ok((AppData::default(), false))
         }
-        Err(_) => (AppData::default(), false),
     }
+}
+
+fn save_state(dir: &Path, data: &AppData) -> Result<()> {
+    use std::io::Write;
+
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut writer = std::io::BufWriter::new(tmp.as_file_mut());
+    serde_json::to_writer_pretty(&mut writer, data)?;
+    writer.flush()?;
+    drop(writer);
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(STATE_FILE)).map_err(|e| e.error)?;
+    Ok(())
 }
 
 impl Client {
@@ -116,10 +131,13 @@ impl Client {
             crate::platform::recover(&dir);
             file
         };
-        let (mut data, mut fresh) = load(&dir.join(STATE_FILE));
+        let (mut data, mut fresh) = load(&dir.join(STATE_FILE))?;
         // By dubr1k (github.com/dubr1k), PR #32.
         for server in &mut data.servers {
             fresh |= crate::links::refresh_support(server);
+        }
+        if fresh {
+            save_state(&dir, &data)?;
         }
         let client = Client {
             controller: Arc::new(Controller::new(dir.clone())),
@@ -130,9 +148,6 @@ impl Client {
             _profile_lock: profile_lock,
         };
         client.sync_journal();
-        if fresh && let Err(e) = client.save() {
-            tracing::warn!("cannot save state: {e}");
-        }
         Ok(client)
     }
 
@@ -164,20 +179,18 @@ impl Client {
         self.data.read().settings.clone()
     }
 
-    fn save(&self) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(&*self.data.read())?;
-        let path = self.dir.join(STATE_FILE);
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
-    }
-
-    pub(crate) fn mutate<T>(&self, f: impl FnOnce(&mut AppData) -> T) -> Result<T> {
-        let r = f(&mut self.data.write());
+    /// Applies `f` to a copy, writes it to disk, and only then publishes it in memory.
+    pub(crate) fn mutate<T>(&self, f: impl FnOnce(&mut AppData) -> Result<T>) -> Result<T> {
+        let value = {
+            let mut current = self.data.write();
+            let mut next = current.clone();
+            let value = f(&mut next)?;
+            save_state(&self.dir, &next)?;
+            *current = next;
+            value
+        };
         self.sync_journal();
-        self.save()?;
-        Ok(r)
+        Ok(value)
     }
 
     /// Tells the connection journal what it needs of the saved data.
@@ -200,7 +213,10 @@ impl Client {
 
     /// Developer mode on or off; a running connection starts or stops being journaled.
     pub async fn set_dev_mode(&self, on: bool) -> Result<()> {
-        self.mutate(|d| d.settings.dev_mode = on)?;
+        self.mutate(|d| {
+            d.settings.dev_mode = on;
+            Ok(())
+        })?;
         if !on {
             self.controller.journal.clear();
         }
@@ -210,7 +226,10 @@ impl Client {
 
     /// The folder for connection reports (a path or an Android tree); empty: the app's own.
     pub fn set_report_dir(&self, dir: &str) -> Result<()> {
-        self.mutate(|d| d.settings.report_dir = dir.trim().to_string())
+        self.mutate(|d| {
+            d.settings.report_dir = dir.trim().to_string();
+            Ok(())
+        })
     }
 
     /// Adds subscription URLs and/or share links pasted by the user.
@@ -278,6 +297,7 @@ impl Client {
                     d.servers.push(s);
                 }
                 d.ensure_selection();
+                Ok(())
             })?;
         }
         for url in sub_urls {
@@ -292,7 +312,10 @@ impl Client {
                 ..Default::default()
             };
             let id = sub.id;
-            self.mutate(|d| d.subscriptions.push(sub))?;
+            self.mutate(|d| {
+                d.subscriptions.push(sub);
+                Ok(())
+            })?;
             report.subscriptions += 1;
             match self.update_subscription(id).await {
                 Ok(n) => report.servers += n,
@@ -364,7 +387,7 @@ impl Client {
                     d.replace_servers(id, servers);
                     d.ensure_selection();
                     Ok(n)
-                })??;
+                })?;
                 // New eligible servers of a trusting subscription get their pin.
                 let trusting = self.data.read().subscriptions.iter().any(|s| s.id == id && s.trust_certs);
                 if trusting {
@@ -385,8 +408,8 @@ impl Client {
                 self.mutate(|d| {
                     let sub = subscription_for_update(d, id, &url, user_agent.as_deref())?;
                     sub.last_error = Some(msg);
-                    Ok::<_, ClientError>(())
-                })??;
+                    Ok(())
+                })?;
                 Err(e)
             }
         }
@@ -434,7 +457,7 @@ impl Client {
                 sub.json_user_agent = false;
             }
             Ok(())
-        })?
+        })
     }
 
     /// Removes a subscription with its servers.
@@ -444,6 +467,7 @@ impl Client {
             d.servers.retain(|s| s.subscription_id != Some(id));
             d.prune_templates();
             d.ensure_selection();
+            Ok(())
         })
     }
 
@@ -453,6 +477,7 @@ impl Client {
             d.servers.retain(|s| s.id != id);
             d.prune_templates();
             d.ensure_selection();
+            Ok(())
         })
     }
 
@@ -465,7 +490,7 @@ impl Client {
                 .ok_or_else(|| ClientError::NotFound("сервер".into()))?;
             d.selected = Some(id);
             Ok(s)
-        })?
+        })
     }
 
     /// Replaces the settings (keeps the device id and the LAN password).
@@ -527,6 +552,7 @@ impl Client {
             s.report_dir = d.settings.report_dir.clone();
             s.report_keep = s.report_keep.clamp(*crate::devlog::KEEP_RANGE.start(), *crate::devlog::KEEP_RANGE.end());
             d.settings = s;
+            Ok(())
         })
     }
 
@@ -623,6 +649,7 @@ impl Client {
                     s.ping_error = r.error.clone();
                 }
             }
+            Ok(())
         });
         results
     }
@@ -769,7 +796,7 @@ impl Client {
                 .ok_or_else(|| ClientError::NotFound("сервер".into()))?;
             s.auto_excluded = excluded;
             Ok(s.clone())
-        })?
+        })
     }
 
     /// Creates an auto-select template; servers that do not exist are left out.
@@ -780,7 +807,7 @@ impl Client {
             let t = AutoTemplate { id: Uuid::new_v4(), name, servers };
             d.auto_templates.push(t.clone());
             Ok(t)
-        })?
+        })
     }
 
     /// Renames a template and/or replaces its servers; `None` leaves that as it is.
@@ -796,7 +823,7 @@ impl Client {
                 t.servers = s;
             }
             Ok(t.clone())
-        })?
+        })
     }
 
     /// Adds a server to a template or takes it out.
@@ -815,7 +842,7 @@ impl Client {
                 _ => {}
             }
             Ok(t.clone())
-        })?
+        })
     }
 
     /// Deletes a template; when it was the active one, "all servers" takes over.
@@ -833,7 +860,7 @@ impl Client {
                 d.settings.whitelist_template = None;
             }
             Ok(())
-        })?
+        })
     }
 
     /// Sets the server `id` is reached through (`None`: directly), checking the
@@ -867,7 +894,7 @@ impl Client {
             let s = d.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| ClientError::NotFound("сервер".into()))?;
             s.via = via;
             Ok(s.clone())
-        })?
+        })
     }
 
     /// Sets the TLS fingerprint of one server (`None` or empty: the one from the
@@ -885,7 +912,7 @@ impl Client {
                 .ok_or_else(|| ClientError::NotFound("сервер".into()))?;
             s.fingerprint = fingerprint;
             Ok(s.clone())
-        })?
+        })
     }
 
     /// Reads the leaf certificate hash of a server (hex SHA-256) the way a ping reaches
@@ -920,7 +947,7 @@ impl Client {
             }
             s.trusted_sha256 = sha256;
             Ok(s.clone())
-        })?
+        })
     }
 
     /// Probes `ids` (at most [`trust::PROBE_PARALLEL`] at once) and pins what was
@@ -967,6 +994,7 @@ impl Client {
                     pinned += 1;
                 }
             }
+            Ok(())
         });
         if let Err(e) = saved {
             tracing::warn!("saving pins: {e}");
@@ -984,14 +1012,14 @@ impl Client {
                 .subscription_mut(sub_id)
                 .ok_or_else(|| ClientError::NotFound("подписка".into()))?;
             sub.trust_certs = on;
-            let ids = d.servers.iter().filter(|s| s.subscription_id == Some(sub_id)).map(|s| s.id).collect();
+            let ids: Vec<Uuid> = d.servers.iter().filter(|s| s.subscription_id == Some(sub_id)).map(|s| s.id).collect();
             if !on {
                 for s in d.servers.iter_mut().filter(|s| s.subscription_id == Some(sub_id)) {
                     s.trusted_sha256 = None;
                 }
             }
-            Ok::<_, ClientError>(ids)
-        })??;
+            Ok(ids)
+        })?;
         if on { Ok(self.pin_servers(ids).await) } else { Ok(TrustReport::default()) }
     }
 
@@ -1034,12 +1062,18 @@ impl Client {
         let settings = self.settings();
         match crate::geo::update(&self.dir, &settings).await {
             Ok(status) => {
-                self.mutate(|d| d.geo = status.clone())?;
+                self.mutate(|d| {
+                    d.geo = status.clone();
+                    Ok(())
+                })?;
                 Ok(status)
             }
             Err(e) => {
                 let msg = e.to_string();
-                self.mutate(|d| d.geo.last_error = Some(msg))?;
+                self.mutate(|d| {
+                    d.geo.last_error = Some(msg);
+                    Ok(())
+                })?;
                 Err(e)
             }
         }
@@ -1063,12 +1097,18 @@ impl Client {
         let settings = self.settings();
         match crate::adblock::update(&self.dir, &settings).await {
             Ok(status) => {
-                self.mutate(|d| d.adblock = status.clone())?;
+                self.mutate(|d| {
+                    d.adblock = status.clone();
+                    Ok(())
+                })?;
                 Ok(status)
             }
             Err(e) => {
                 let msg = e.to_string();
-                self.mutate(|d| d.adblock.last_error = Some(msg))?;
+                self.mutate(|d| {
+                    d.adblock.last_error = Some(msg);
+                    Ok(())
+                })?;
                 Err(e)
             }
         }
@@ -1254,13 +1294,12 @@ mod tests {
         .await
         .unwrap();
         let id = c.snapshot().servers[0].id;
-        {
-            let mut data = c.data.write();
+        c.mutate(|data| {
             data.servers[0].unsupported = Some("XHTTP unsupported".into());
             data.servers[0].ping_error = Some("не поддерживается".into());
             data.servers[0].name = "User label".into();
-        }
-        c.save().unwrap();
+            Ok(())
+        }).unwrap();
         drop(c);
         let c = Client::open(&dir).unwrap();
         let s = c.snapshot().servers.remove(0);
@@ -1415,6 +1454,7 @@ mod tests {
             own.trusted_sha256 = Some("cd".repeat(32));
             d.servers.push(s);
             d.servers.push(own);
+            Ok(())
         })
         .unwrap();
         c.set_subscription_trust(sid, false).await.unwrap();
@@ -1440,7 +1480,10 @@ mod tests {
                 ..Default::default()
             };
             let id = sub.id;
-            client.mutate(|data| data.subscriptions.push(sub)).unwrap();
+            client.mutate(|data| {
+                data.subscriptions.push(sub);
+                Ok(())
+            }).unwrap();
 
             let (request_received, request_started) = oneshot::channel();
             let (edit_finished, release_response) = oneshot::channel();
@@ -1497,13 +1540,12 @@ mod tests {
             .await
             .unwrap();
         let id = c.snapshot().servers[0].id;
-        {
-            let mut data = c.data.write();
+        c.mutate(|data| {
             data.servers[0].unsupported = Some("Hysteria пока не поддерживается ядром".into());
             data.servers[0].ping_error = Some("не поддерживается".into());
             data.servers[0].name = "User label".into();
-        }
-        c.save().unwrap();
+            Ok(())
+        }).unwrap();
         drop(c);
         let c = Client::open(&dir).unwrap();
         let s = c.snapshot().servers.remove(0);
@@ -1570,7 +1612,7 @@ mod tests {
                 d.servers.push(x);
                 d.servers.push(Server { subscription_id: Some(s2), ..link("d.com") });
                 d.settings.auto_select = crate::model::AutoSelect::LeastPing;
-                d.servers.iter().map(|s| s.id).collect::<Vec<_>>()
+                Ok(d.servers.iter().map(|s| s.id).collect::<Vec<_>>())
             })
             .unwrap();
         let group = |c: &Client| c.connect_servers().unwrap().iter().map(|s| s.id).collect::<Vec<_>>();
@@ -1608,7 +1650,10 @@ mod tests {
         assert!(c.set_server_fingerprint(ids[0], Some("netscape".into())).is_err());
         // The flags survive an update with rewritten links.
         let fresh = |host: &str| parse_server(&format!("vless://{UUID}@{host}:443?security=tls&sid=2#{host}")).unwrap();
-        c.mutate(|d| d.replace_servers(s1, vec![fresh("c.com"), fresh("a.com"), fresh("b.com")])).unwrap();
+        c.mutate(|d| {
+            d.replace_servers(s1, vec![fresh("c.com"), fresh("a.com"), fresh("b.com")]);
+            Ok(())
+        }).unwrap();
         let d = c.snapshot();
         let a = d.server(ids[0]).unwrap();
         assert!(a.auto_excluded);
@@ -1617,7 +1662,10 @@ mod tests {
         // Updated servers go after the other subscription's: list order.
         assert_eq!(group(&c), [ids[1], ids[4], ids[0]]);
         // A server gone from the subscription leaves the templates.
-        c.mutate(|d| d.replace_servers(s1, vec![fresh("c.com"), fresh("b.com")])).unwrap();
+        c.mutate(|d| {
+            d.replace_servers(s1, vec![fresh("c.com"), fresh("b.com")]);
+            Ok(())
+        }).unwrap();
         assert_eq!(c.snapshot().active_template().unwrap().servers, [ids[3], ids[4]]);
         c.set_template_server(t.id, ids[4], false).unwrap();
         assert_eq!(group(&c), [ids[1]]);
@@ -1632,7 +1680,10 @@ mod tests {
         c.set_settings(s).unwrap();
         assert_eq!(c.settings().auto_template, None);
         // Off: only the selected server.
-        c.mutate(|d| d.settings.auto_select = crate::model::AutoSelect::Off).unwrap();
+        c.mutate(|d| {
+            d.settings.auto_select = crate::model::AutoSelect::Off;
+            Ok(())
+        }).unwrap();
         assert_eq!(group(&c), [ids[1]]);
         assert!(c.set_server_auto(Uuid::new_v4(), true).is_err());
     }
@@ -1721,6 +1772,56 @@ mod tests {
             );
             assert_eq!(result.unwrap_err().to_string(), message);
         }
+        drop(client);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_state_replacement_keeps_last_saved_settings() {
+        let dir = tmp();
+        let client = Client::open(&dir).unwrap();
+        let original = client.settings();
+        client.set_settings(original.clone()).unwrap();
+        let state = dir.join(STATE_FILE);
+        let backup = dir.join("test-state-original.json");
+        std::fs::rename(&state, &backup).unwrap();
+        // Replacing a directory with a file always fails, even as administrator.
+        std::fs::create_dir(&state).unwrap();
+        let new_port = original.http_port + 1;
+        let result = client.set_settings(Settings { http_port: new_port, ..original.clone() });
+        assert!(matches!(result, Err(ClientError::Io(_))));
+        assert_eq!(client.settings().http_port, original.http_port);
+        std::fs::remove_dir(&state).unwrap();
+        std::fs::rename(backup, state).unwrap();
+        drop(client);
+
+        let client = Client::open(&dir).unwrap();
+        assert_eq!(client.settings().http_port, original.http_port);
+        drop(client);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_updates_match_the_state_on_disk() {
+        let dir = tmp();
+        let client = Client::open(&dir).unwrap();
+        let writers = 12;
+        let start = std::sync::Barrier::new(writers);
+        std::thread::scope(|scope| {
+            for i in 0..writers {
+                let (client, start) = (&client, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    client.create_template(&format!("Template {i}"), vec![]).unwrap();
+                });
+            }
+        });
+        let expected = client.snapshot().auto_templates;
+        assert_eq!(expected.len(), writers);
+        drop(client);
+
+        let client = Client::open(&dir).unwrap();
+        assert_eq!(client.snapshot().auto_templates, expected);
         drop(client);
         std::fs::remove_dir_all(dir).unwrap();
     }
