@@ -641,8 +641,9 @@ async fn save_settings(
         let (now, want) = (autostart(), Autostart::new(settings.auto_start, settings.auto_start_admin));
         (now != want).then_some((now, want))
     };
-    logs::set_level(&state.level, &settings.log_level);
+    let log_level = settings.log_level.clone();
     state.client.set_settings(settings).map_err(err)?;
+    logs::set_level(&state.level, &log_level);
     // The whitelist mode switched on or off by hand applies at once; the
     // reconnect below takes its template and routing.
     match state.client.sync_whitelist() {
