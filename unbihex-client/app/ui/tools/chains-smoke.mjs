@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Smoke test of the pure chain logic: node app/ui/tools/chains-smoke.mjs
 import assert from "node:assert/strict";
-import { chainList, chainOptions, checkChain, createChain } from "../features/server-via/chains.js";
+import { chainList, chainOptions, checkChain, createChain, optionLabel, pingView, stepHops } from "../features/server-via/chains.js";
 
 const S = (id, name, o = {}) => ({ id, name, via: null, ...o });
 const snap = [S("a", "Alpha"), S("b", "Bravo", { via: "a" }), S("c", "Charlie", { via: "b" }), S("d", "Delta"),
@@ -40,4 +40,19 @@ assert.deepEqual(await run({ first: "a", mid: "", last: "c" }, 2), ["c->a"]);
 assert.deepEqual(await run({ first: "a", mid: "b", last: "c" }, 2), ["max3", "b->a", "c->b"]);
 assert.deepEqual(await run({ first: "a", mid: "b", last: "c" }, 1), ["max3", "b->a", "c->b"]);
 assert.deepEqual(await run({ first: "a", mid: "b", last: "c" }, 3, "c"), ["b->a", "c->b", "b->null", "err:boom"]);
+// Delay steps: the prefix of step N is exactly the servers chosen in front of it.
+assert.deepEqual(stepHops(0, { first: "", mid: "", last: "" }), []);
+assert.deepEqual(stepHops(0, { first: "a" }, "a"), ["a"]);
+assert.equal(stepHops(1, { first: "", mid: "b" }, "b"), null);
+assert.deepEqual(stepHops(1, { first: "a", mid: "b" }, "b"), ["a", "b"]);
+assert.deepEqual(stepHops(2, { first: "a", mid: "", last: "c" }, "c"), ["a", "c"]);
+assert.deepEqual(stepHops(2, { first: "a", mid: "b", last: "c" }), ["a", "b"]);
+assert.deepEqual(stepHops(2, { first: "a", mid: "b" }, "c"), ["a", "b", "c"]);
+assert.equal(stepHops(2, { first: "", mid: "", last: "c" }, "c"), null);
+assert.equal(optionLabel("N", { ms: 120 }), "N — 120 мс");
+assert.equal(optionLabel("N", { error: "x" }), "N — ошибка");
+assert.equal(optionLabel("N", undefined), "N");
+assert.equal(pingView({ ms: 120 }).cls, "good");
+assert.equal(pingView({ ms: 900 }).cls, "bad");
+assert.equal(pingView({ error: "таймаут" }).text, "таймаут");
 console.log("chains smoke: ok");

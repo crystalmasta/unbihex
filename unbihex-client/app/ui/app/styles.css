@@ -258,6 +258,11 @@ label.panel-title { display: block; color: var(--text); font-size: inherit; }
 .chain-form label { display: grid; gap: 6px; }
 .chain-form select { width: 100%; min-width: 0; }
 .chain-form .btn { justify-self: start; }
+.chain-pick { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chain-pick select { flex: 1 1 auto; }
+.ping-val { border: 0; background: none; padding: 4px 2px; cursor: pointer; flex: 0 1 auto; max-width: 45%; overflow-wrap: anywhere; text-align: right; }
+.ping-val:empty { display: none; }
+.chain-cand { justify-self: start; margin-top: -6px; }
 .chain-path { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 .chain-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--border); }
 .chain-row:first-child { border-top: 0; }

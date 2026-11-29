@@ -64,3 +64,27 @@ export async function createChain(api, sel) {
     await api.setVia(sel.last, sel.first);
   }
 }
+
+// Servers whose delay the step `step` (0 first, 1 middle, 2 last) shows: the chosen
+// ones in front plus the step's own server `own` (or, for a candidate, the candidate).
+// `null`: a step in front is not chosen yet.
+export function stepHops(step, sel, own) {
+  const front = [sel.first, sel.mid].slice(0, step);
+  if (step === 2 && !sel.mid) front.pop(); // the middle server is optional
+  if (front.some((id) => !id)) return null;
+  return own === undefined ? front : [...front, own];
+}
+
+// A delay result as a short text and a colour class, like `pingHtml`.
+export function pingView(r) {
+  if (!r) return { text: "", cls: "" };
+  if (r.ms != null) return { text: `${r.ms} мс`, cls: r.ms < 300 ? "good" : r.ms < 800 ? "mid" : "bad" };
+  const e = r.error || "ошибка";
+  return { text: e.length > 40 ? `${e.slice(0, 38)}…` : e, cls: "bad", title: e };
+}
+
+// The text of a select option once its delay is known.
+export const optionLabel = (name, r) => {
+  if (!r) return name;
+  return `${name} — ${r.ms != null ? `${r.ms} мс` : "ошибка"}`;
+};

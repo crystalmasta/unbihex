@@ -9,7 +9,7 @@ import { viaDialogMarkup } from "./markup.js";
 
 export { viaCandidates };
 export { makeChain, removeChain } from "./chain-actions.js";
-export { chainList, chainOptions, checkChain } from "./chains.js";
+export { chainList, chainOptions, checkChain, optionLabel, pingView, stepHops } from "./chains.js";
 
 let viaServer = null;
 
