@@ -22,9 +22,9 @@ use crate::error::{Error, Result};
 /// How much of the socket a [`TlsRecordStream`] read asks for in bulk mode once
 /// it is moving data.
 const BULK_READ: usize = 64 * 1024;
-/// The first bulk reads ask for one record only: an idle connection should not
-/// hold 64 KB of scratch for a transfer that may never happen.
-const BULK_READ_MIN: usize = 16 * 1024;
+/// The first bulk reads ask for little: an idle connection should not hold 64 KB
+/// of scratch for a transfer that may never happen. A short read gives it back.
+const BULK_READ_MIN: usize = 4 * 1024;
 
 /// Where the record reader is inside the current record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -494,11 +494,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsRecordStream<S> {
                 let next = (self.scratch.len() * 2).min(BULK_READ);
                 self.scratch.resize(next, 0);
             }
-            match feed_wire(&mut self.conn, &self.scratch[..n], buf) {
+            let feed = feed_wire(&mut self.conn, &self.scratch[..n], buf);
+            if let Ok(fed) = &feed {
+                // `carry` never exceeds one scratch read (<= BULK_READ): it is only
+                // refilled from `scratch` once it has been drained.
+                if fed.consumed < n {
+                    self.carry = self.scratch[fed.consumed..n].to_vec();
+                }
+            }
+            if n < BULK_READ_MIN && self.scratch.len() > BULK_READ_MIN {
+                // A short read: the burst is over, release the large scratch.
+                self.scratch.truncate(BULK_READ_MIN);
+                self.scratch.shrink_to_fit();
+            }
+            match feed {
                 Ok(fed) => {
-                    if fed.consumed < n {
-                        self.carry = self.scratch[fed.consumed..n].to_vec();
-                    }
                     if fed.eof || fed.consumed == 0 {
                         self.eof = true;
                     }
@@ -815,12 +825,19 @@ mod tests {
         let mut tls = TlsRecordStream::new(ours, c);
         tls.set_bulk();
         let mut buf = vec![0u8; BULK_READ];
-        let first = tls.read(&mut buf).await.unwrap();
+        // The scratch starts small and doubles on full reads, so a read larger
+        // than one record shows up within a few reads.
+        let mut got = Vec::new();
+        let mut biggest = 0;
+        for _ in 0..16 {
+            let n = tls.read(&mut buf).await.unwrap();
+            biggest = biggest.max(n);
+            got.extend_from_slice(&buf[..n]);
+        }
         assert!(
-            first > 16 * 1024,
-            "a bulk read returned {first} bytes: still stopping at one record"
+            biggest > 16 * 1024,
+            "a bulk read returned at most {biggest} bytes: still stopping at one record"
         );
-        let mut got = buf[..first].to_vec();
         tls.read_to_end(&mut got).await.unwrap();
         assert_eq!(got.len(), data.len());
         assert!(got == data);

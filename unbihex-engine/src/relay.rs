@@ -13,8 +13,9 @@ use crate::outbound::PacketStream;
 const HALF_CLOSE_GRACE: Duration = Duration::from_secs(10);
 /// Copy buffer of a TCP direction: small while the connection is quiet, large once a
 /// read fills it (a bulk transfer). The large one nearly doubles the throughput of
-/// many parallel streams; starting small keeps idle connections at 16 KB.
-const COPY_BUF: usize = 16 * 1024;
+/// many parallel streams; starting small keeps idle connections at 4 KB per
+/// direction, and a short read after a burst gives the large one back.
+const COPY_BUF: usize = 4 * 1024;
 const COPY_BUF_BULK: usize = 64 * 1024;
 const UDP_BUF: usize = 65_535;
 
@@ -50,6 +51,17 @@ impl Activity {
     }
 }
 
+/// Grows the buffer to bulk size after a full read and returns it to the small
+/// size after a short one, so a connection that went quiet holds no 64 KB.
+fn adapt_buf(buf: &mut Vec<u8>, n: usize) {
+    if n == buf.len() && buf.len() < COPY_BUF_BULK {
+        buf.resize(COPY_BUF_BULK, 0);
+    } else if n < COPY_BUF && buf.len() > COPY_BUF {
+        buf.truncate(COPY_BUF);
+        buf.shrink_to_fit();
+    }
+}
+
 async fn copy_one<R, W>(
     r: &mut R,
     w: &mut W,
@@ -70,9 +82,7 @@ where
             return Ok(moved.load(Ordering::Relaxed));
         }
         w.write_all(&buf[..n]).await?;
-        if n == buf.len() && buf.len() < COPY_BUF_BULK {
-            buf.resize(COPY_BUF_BULK, 0);
-        }
+        adapt_buf(&mut buf, n);
         w.flush().await?;
         act.touch();
         moved.fetch_add(n as u64, Ordering::Relaxed);
@@ -280,6 +290,18 @@ pub async fn relay_udp(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn buffer_grows_on_bulk_and_shrinks_when_quiet() {
+        let mut buf = vec![0u8; COPY_BUF];
+        adapt_buf(&mut buf, COPY_BUF);
+        assert_eq!(buf.len(), COPY_BUF_BULK);
+        adapt_buf(&mut buf, 16 * 1024);
+        assert_eq!(buf.len(), COPY_BUF_BULK, "a mid-size read keeps the bulk buffer");
+        adapt_buf(&mut buf, 10);
+        assert_eq!(buf.len(), COPY_BUF);
+        assert!(buf.capacity() < COPY_BUF_BULK, "capacity is released");
+    }
 
     static UP: AtomicU64 = AtomicU64::new(0);
     static DOWN: AtomicU64 = AtomicU64::new(0);
