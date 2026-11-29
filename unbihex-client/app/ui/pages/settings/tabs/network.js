@@ -11,7 +11,7 @@ export const networkMarkup = `          <fieldset data-tab="network">
                 <option value="3">3 сервера</option>
               </select>
             </label>
-            <p class="info" id="i-chain" hidden>Каждый лишний сервер добавляет шифрование и задержку.</p>
+            <p class="info" id="i-chain" hidden>Каждый лишний сервер добавляет шифрование и задержку. <button type="button" class="link" data-goto="chains">Настроить на экране «Цепочки»</button></p>
           </fieldset>
           <fieldset class="desktop-only" data-tab="network">
             <legend>Локальный прокси</legend>

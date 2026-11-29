@@ -13,6 +13,7 @@ export async function pingAll(btn) {
   ids.forEach((id) => pinging.add(id));
   btn.disabled = true;
   render("servers");
+  render("chains");
   try {
     await pingServers(ids);
   } catch (e) {
@@ -20,6 +21,21 @@ export async function pingAll(btn) {
   } finally {
     pinging.clear();
     btn.disabled = false;
+    await refresh();
+  }
+}
+
+// Measures one server (through its chain, if it has one).
+export async function pingOne(id) {
+  if (pinging.has(id)) return;
+  pinging.add(id);
+  render("chains");
+  try {
+    await pingServers([id]);
+  } catch (e) {
+    toast(String(e), "error");
+  } finally {
+    pinging.delete(id);
     await refresh();
   }
 }
@@ -32,6 +48,7 @@ export function applyPingResult(r) {
     s.ping_ms = r.ms;
     s.ping_error = r.error;
     render("servers");
+    render("chains");
   }
 }
 
