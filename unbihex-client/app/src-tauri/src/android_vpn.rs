@@ -355,7 +355,7 @@ pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_server(
 ) -> jstring {
     let name = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let dir: String = env.get_string(&dir).ok()?.into();
-        let owner = owner(Path::new(&dir));
+        let owner = owner(Path::new(&dir)).ok()?;
         tauri::async_runtime::block_on(owner.client.notification_text())
     }))
     .ok()
