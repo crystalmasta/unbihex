@@ -19,7 +19,6 @@ use md5::{Digest, Md5};
 use rand::RngCore;
 use sha1::Sha1;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::UdpSocket;
 use tokio::time::Sleep;
 
 use super::{BoxStream, Outbound, PacketStream, ServerEndpoint};
@@ -487,31 +486,46 @@ impl Outbound for ShadowsocksOutbound {
     }
 
     async fn connect_udp(&self, sess: &Session) -> Result<Box<dyn PacketStream>> {
-        // Needs the UDP channel of the hop in front (SPEC §11.19); never a direct socket.
-        if self.server.via.is_some() {
-            return Err(Error::Unsupported("shadowsocks UDP behind a detour".into()));
-        }
-        let server = *self
-            .server
-            .addrs
-            .first()
-            .ok_or_else(|| Error::Dns("shadowsocks server has no address".into()))?;
-        let sock = self.sockets.udp_bind(server.is_ipv6()).await?;
-        sock.connect(server).await?;
-        Ok(Box::new(SsUdp {
+        // A chained server gets a flow of the hop in front, never a socket (SPEC §11.19).
+        let v6 = self.server.addrs.first().is_some_and(|a| a.is_ipv6());
+        let sock = self.server.udp(&self.sockets, v6).await?;
+        Ok(Box::new(SsUdp::new(
             sock,
-            method: self.method,
-            master: self.master.clone(),
-            target: sess.target.clone(),
-        }))
+            self.method,
+            self.master.clone(),
+            sess.target.clone(),
+        )))
     }
 }
 
+/// The biggest datagram a shadowsocks UDP flow reads from its server.
+const SS_UDP_MAX: usize = 65_535;
+
 struct SsUdp {
-    sock: UdpSocket,
+    sock: Box<dyn PacketStream>,
     method: Method,
     master: Arc<Vec<u8>>,
     target: TargetAddr,
+    /// Receive scratch, allocated on the first `recv` and kept: no allocation
+    /// per packet. A flow has one reader, so the lock is never contended.
+    scratch: parking_lot::Mutex<Vec<u8>>,
+}
+
+impl SsUdp {
+    fn new(
+        sock: Box<dyn PacketStream>,
+        method: Method,
+        master: Arc<Vec<u8>>,
+        target: TargetAddr,
+    ) -> Self {
+        Self {
+            sock,
+            method,
+            master,
+            target,
+            scratch: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -522,14 +536,46 @@ impl PacketStream for SsUdp {
         plain.extend_from_slice(payload);
         self.sock
             .send(&seal_udp(self.method, &self.master, &plain))
-            .await?;
-        Ok(())
+            .await
     }
 
     async fn recv(&self, buf: &mut [u8]) -> Result<usize> {
-        let mut pkt = vec![0u8; 65_535];
+        // Taken out of the lock (a guard must not live across an await) and put
+        // back on drop, also when this future is cancelled.
+        let mut lease = Lease {
+            slot: &self.scratch,
+            bytes: std::mem::take(&mut *self.scratch.lock()),
+        };
+        lease.bytes.resize(SS_UDP_MAX, 0);
+        self.recv_into(&mut lease.bytes, buf).await
+    }
+
+    fn max_payload(&self) -> Option<usize> {
+        // salt + AEAD tag + the address header, then the payload.
+        let mut addr = Vec::new();
+        write_socks_addr(&self.target, &mut addr).ok()?;
+        self.sock
+            .max_payload()?
+            .checked_sub(self.method.salt_len() + TAG_LEN + addr.len())
+    }
+}
+
+/// A borrowed receive buffer that goes back to its slot when dropped.
+struct Lease<'a> {
+    slot: &'a parking_lot::Mutex<Vec<u8>>,
+    bytes: Vec<u8>,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        *self.slot.lock() = std::mem::take(&mut self.bytes);
+    }
+}
+
+impl SsUdp {
+    async fn recv_into(&self, pkt: &mut [u8], buf: &mut [u8]) -> Result<usize> {
         loop {
-            let n = self.sock.recv(&mut pkt).await?;
+            let n = self.sock.recv(pkt).await?;
             let Ok(range) = open_udp(self.method, &self.master, &mut pkt[..n]) else {
                 tracing::debug!("shadowsocks: dropping UDP packet that failed authentication");
                 continue;
@@ -627,5 +673,115 @@ mod tests {
             client.read_exact(&mut back).await.unwrap();
             assert_eq!(&back, b"reply");
         }
+    }
+
+    /// A hop that is a shadowsocks server in memory: it opens what is sent and
+    /// answers with the same payload, sealed.
+    struct EchoHop {
+        method: Method,
+        key: Arc<Vec<u8>>,
+        reply: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>,
+        back: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+        sent: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl PacketStream for EchoHop {
+        async fn send(&self, payload: &[u8]) -> Result<()> {
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut pkt = payload.to_vec();
+            let range = open_udp(self.method, &self.key, &mut pkt)?;
+            let _ = self.back.send(seal_udp(self.method, &self.key, &pkt[range]));
+            Ok(())
+        }
+        async fn recv(&self, buf: &mut [u8]) -> Result<usize> {
+            let pkt = self.reply.lock().await.recv().await.ok_or(Error::Timeout)?;
+            buf[..pkt.len()].copy_from_slice(&pkt);
+            Ok(pkt.len())
+        }
+        fn max_payload(&self) -> Option<usize> {
+            Some(1452)
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_flow_runs_over_any_packet_stream() {
+        let target = TargetAddr::new(crate::address::Address::parse_host("192.0.2.9").unwrap(), 53);
+        for m in [Method::Aes128Gcm, Method::Aes256Gcm, Method::Chacha20Poly1305] {
+            let key = Arc::new(evp_bytes_to_key(b"pw", m.key_len()));
+            let (back, reply) = tokio::sync::mpsc::unbounded_channel();
+            let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let hop = EchoHop {
+                method: m,
+                key: key.clone(),
+                reply: tokio::sync::Mutex::new(reply),
+                back,
+                sent: sent.clone(),
+            };
+            let flow = SsUdp::new(Box::new(hop), m, key, target.clone());
+            // salt + tag + address (1 + 4 + 2) come off what the hop carries.
+            assert_eq!(flow.max_payload(), Some(1452 - m.salt_len() - TAG_LEN - 7));
+            for size in [1usize, 512, 1300] {
+                let data: Vec<u8> = (0..size).map(|i| (i * 3) as u8).collect();
+                flow.send(&data).await.unwrap();
+                let mut back = vec![0u8; 2048];
+                let n = flow.recv(&mut back).await.unwrap();
+                // The hop echoes the address header too; the flow strips it.
+                assert_eq!(&back[..n], &data[..]);
+            }
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 3);
+            // The receive buffer is kept between packets.
+            assert_eq!(flow.scratch.lock().len(), SS_UDP_MAX);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chained_server_without_a_udp_hop_fails_only_udp() {
+        // A server with a hop that cannot carry UDP: no socket is made for it.
+        struct NoUdp;
+        #[async_trait::async_trait]
+        impl Outbound for NoUdp {
+            fn tag(&self) -> &str {
+                "a"
+            }
+            async fn connect_tcp(&self, _: &Session) -> Result<BoxStream> {
+                Err(Error::protocol("not needed"))
+            }
+            async fn connect_udp(&self, _: &Session) -> Result<Box<dyn PacketStream>> {
+                Err(Error::Unsupported("no udp".into()))
+            }
+            fn udp_capable(&self) -> bool {
+                false
+            }
+        }
+        let server = ServerEndpoint::chained("203.0.113.7", 8388, Arc::new(NoUdp)).unwrap();
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = counted.clone();
+        let sockets = Arc::new(SocketFactory::new(
+            None,
+            Some(Arc::new(move |_| {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                true
+            })),
+        ));
+        let cfg: ShadowsocksConfig = serde_json::from_str(
+            r#"{"tag":"b","server":"203.0.113.7","port":8388,"method":"chacha20-ietf-poly1305","password":"pw","detour":"a"}"#,
+        )
+        .unwrap();
+        let ob = ShadowsocksOutbound::new(&cfg, server, sockets).unwrap();
+        let sess = Session {
+            network: crate::session::Network::Udp,
+            source: None,
+            target: target_addr(),
+            inbound_tag: String::new(),
+            sniffed: None,
+        };
+        let e = ob.connect_udp(&sess).await.err().unwrap().to_string();
+        assert!(e.contains("cannot carry UDP"), "{e}");
+        assert_eq!(counted.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    fn target_addr() -> TargetAddr {
+        TargetAddr::new(crate::address::Address::parse_host("192.0.2.9").unwrap(), 53)
     }
 }

@@ -50,6 +50,12 @@ pub trait PacketStream: Send + Sync {
     async fn send(&self, payload: &[u8]) -> Result<()>;
     /// Receives one datagram into `buf`; returns its length.
     async fn recv(&self, buf: &mut [u8]) -> Result<usize>;
+    /// The largest datagram [`send`](Self::send) can carry whole, when the flow
+    /// rides on a datagram path with a known limit (a chained QUIC server needs
+    /// 1200 bytes, SPEC §11.19). `None`: no limit known, or the flow fragments.
+    fn max_payload(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// A way out of the engine.
@@ -189,6 +195,8 @@ pub struct Via {
     /// The synthetic TCP session to the endpoint, built once so that a connect
     /// allocates nothing. A name stays a name: the hop in front resolves it.
     session: Arc<Session>,
+    /// The same endpoint as a UDP session, for [`ServerEndpoint::udp`].
+    udp_session: Arc<Session>,
 }
 
 impl std::fmt::Debug for Via {
@@ -210,6 +218,19 @@ impl Via {
             .connect_tcp(&self.session)
             .await
             .map_err(|e| e.in_hop(self.outbound.tag()))
+    }
+
+    /// A UDP flow to the endpoint through the hop in front: a channel to this one
+    /// address. Never a socket of this device.
+    async fn connect_udp(&self) -> Result<Box<dyn PacketStream>> {
+        let hop = self.outbound.tag();
+        if !self.outbound.udp_capable() {
+            return Err(Error::config(format!("detour target {hop} cannot carry UDP")).in_hop(hop));
+        }
+        self.outbound
+            .connect_udp(&self.udp_session)
+            .await
+            .map_err(|e| e.in_hop(hop))
     }
 }
 
@@ -247,6 +268,18 @@ pub async fn build_outbounds(
         }
         match build_outbound_with(oc, ctx, &built).await {
             Ok(o) => {
+                let tcp_hop = oc.hysteria2_detour().filter(|d| {
+                    configs
+                        .iter()
+                        .find(|a| a.tag() == *d)
+                        .is_some_and(|a| a.udp_over_tcp(configs))
+                });
+                if let Some(d) = tcp_hop {
+                    tracing::warn!(
+                        "outbound {}: hysteria2 over tcp-based detour {d}: expect lower throughput",
+                        oc.tag()
+                    );
+                }
                 built.insert(oc.tag().to_string(), o);
             }
             // One server of a group that cannot be built (its name does not
@@ -388,12 +421,15 @@ impl ServerEndpoint {
     /// (a name stays a name, an IP stays an IP). It is never resolved or dialed
     /// here, so no socket of this device ever meets it.
     pub fn chained(host: &str, port: u16, via: Arc<dyn Outbound>) -> Result<ServerEndpoint> {
-        let session = Session {
-            network: crate::session::Network::Tcp,
-            source: None,
-            target: TargetAddr::new(Address::parse_host(host)?, port),
-            inbound_tag: String::new(),
-            sniffed: None,
+        let target = TargetAddr::new(Address::parse_host(host)?, port);
+        let session = |network| {
+            Arc::new(Session {
+                network,
+                source: None,
+                target: target.clone(),
+                inbound_tag: String::new(),
+                sniffed: None,
+            })
         };
         Ok(ServerEndpoint {
             host: host.to_string(),
@@ -401,7 +437,8 @@ impl ServerEndpoint {
             addrs: Vec::new(),
             via: Some(Via {
                 outbound: via,
-                session: Arc::new(session),
+                session: session(crate::session::Network::Tcp),
+                udp_session: session(crate::session::Network::Udp),
             }),
         })
     }
@@ -413,6 +450,60 @@ impl ServerEndpoint {
             Some(via) => via.connect_tcp().await,
             None => Ok(Box::new(connect_any(sockets, &self.addrs).await?)),
         }
+    }
+}
+
+/// A connected UDP socket as a [`PacketStream`].
+struct UdpPacket(tokio::net::UdpSocket);
+
+/// What a datagram to a direct server may carry whole: the Ethernet path MTU
+/// less IPv6 and UDP headers, safe for both families.
+const DIRECT_UDP_PAYLOAD: usize = 1452;
+
+#[async_trait::async_trait]
+impl PacketStream for UdpPacket {
+    async fn send(&self, payload: &[u8]) -> Result<()> {
+        self.0.send(payload).await?;
+        Ok(())
+    }
+    async fn recv(&self, buf: &mut [u8]) -> Result<usize> {
+        loop {
+            match self.0.recv(buf).await {
+                Ok(n) => return Ok(n),
+                // An ICMP "port unreachable" for an earlier datagram is reported
+                // by the next receive on a connected socket (Windows, Linux): it
+                // says nothing about the datagrams that follow.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused
+                    ) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    fn max_payload(&self) -> Option<usize> {
+        Some(DIRECT_UDP_PAYLOAD)
+    }
+}
+
+impl ServerEndpoint {
+    /// Opens a datagram channel to the server: a connected UDP socket to the
+    /// first address of family `v6` or, for a chained server, a UDP flow through
+    /// the outbound in front of it (SPEC §11.19). Never both, and a chained
+    /// server never gets a socket of its own.
+    pub async fn udp(&self, sockets: &SocketFactory, v6: bool) -> Result<Box<dyn PacketStream>> {
+        if let Some(via) = &self.via {
+            return via.connect_udp().await;
+        }
+        let addr = self
+            .addrs
+            .iter()
+            .find(|a| a.is_ipv6() == v6)
+            .ok_or_else(|| Error::Dns(format!("no address for server {}", self.host)))?;
+        let sock = sockets.udp_bind(v6).await?;
+        sock.connect(*addr).await?;
+        Ok(Box::new(UdpPacket(sock)))
     }
 }
 
@@ -500,11 +591,11 @@ pub async fn build_outbound_with(
         }
         // By dubr1k (github.com/dubr1k), PR #33.
         OutboundConfig::Hysteria2(c) => {
-            if via.is_some() {
-                // Runs over the UDP flow of the hop in front (SPEC §11.19): not built yet.
-                return Err(Error::Unsupported("hysteria2 behind a detour".into()));
+            // QUIC runs over the UDP flow of the server in front.
+            if let Some(a) = via.as_ref().filter(|a| !a.udp_capable()) {
+                return Err(Error::config(format!("detour target {} cannot carry UDP", a.tag())));
             }
-            let server = ServerEndpoint::resolve(&c.server, c.port, &ctx.server_resolver).await?;
+            let server = server(&c.server, c.port).await?;
             Arc::new(hysteria2::Hysteria2Outbound::new(c, server, ctx.sockets.clone())?)
         }
         OutboundConfig::Vmess(c) => {
@@ -607,7 +698,8 @@ mod tests {
             }
             Ok(Box::new(tokio::io::duplex(64).0))
         }
-        async fn connect_udp(&self, _sess: &Session) -> Result<Box<dyn PacketStream>> {
+        async fn connect_udp(&self, sess: &Session) -> Result<Box<dyn PacketStream>> {
+            self.asked.lock().push(sess.target.clone());
             Err(Error::Unsupported("udp".into()))
         }
     }
@@ -812,14 +904,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn udp_behind_a_detour_says_unsupported_for_now() {
+    async fn udp_behind_a_detour_asks_the_hop_and_never_a_socket() {
         let ctx = chain_ctx();
         let hop = Hop::new("a", false);
         let built = HashMap::from([("a".to_string(), hop.clone() as Arc<dyn Outbound>)]);
         let hy = configs(serde_json::json!([{"type":"hysteria2","tag":"h","server":"b.invalid","port":443,
             "password":"p","detour":"a"}]));
-        let e = build_outbound_with(&hy[0], &ctx, &built).await.err().expect("unsupported");
-        assert!(matches!(e, Error::Unsupported(_)), "{e}");
+        // Built without a socket: QUIC starts when a flow asks for it.
+        build_outbound_with(&hy[0], &ctx, &built).await.unwrap();
+        // A hop that says it cannot carry UDP stops it at build time.
+        struct NoUdp;
+        #[async_trait::async_trait]
+        impl Outbound for NoUdp {
+            fn tag(&self) -> &str {
+                "n"
+            }
+            async fn connect_tcp(&self, _: &Session) -> Result<BoxStream> {
+                Err(Error::protocol("tcp"))
+            }
+            async fn connect_udp(&self, _: &Session) -> Result<Box<dyn PacketStream>> {
+                Err(Error::protocol("udp"))
+            }
+            fn udp_capable(&self) -> bool {
+                false
+            }
+        }
+        let none = HashMap::from([("a".to_string(), Arc::new(NoUdp) as Arc<dyn Outbound>)]);
+        let e = build_outbound_with(&hy[0], &ctx, &none).await.err().expect("no UDP in front");
+        assert!(e.to_string().contains("detour target n cannot carry UDP"), "{e}");
         let ss = configs(serde_json::json!([{"type":"shadowsocks","tag":"s","server":"b.invalid","port":8388,
             "method":"chacha20-ietf-poly1305","password":"p","detour":"a"}]));
         let o = build_outbound_with(&ss[0], &ctx, &built).await.unwrap();
@@ -830,8 +942,17 @@ mod tests {
             inbound_tag: String::new(),
             sniffed: None,
         };
-        let e = o.connect_udp(&sess).await.err().expect("no UDP yet");
-        assert!(matches!(e, Error::Unsupported(_)), "{e}");
+        // The hop is asked for the flow, to B's own address, and its answer is its own.
+        let e = o
+            .connect_udp(&sess)
+            .await
+            .err()
+            .expect("the hop has no UDP");
+        assert!(
+            matches!(&e, Error::Chain { hop, source } if hop == "a" && matches!(**source, Error::Unsupported(_))),
+            "{e}"
+        );
+        assert_eq!(hop.asked.lock().len(), 1);
         // TCP goes through the hop, with the name of B.
         let tcp = Session { network: crate::session::Network::Tcp, ..sess };
         o.connect_tcp(&tcp).await.unwrap();
