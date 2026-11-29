@@ -120,6 +120,10 @@ struct Inner {
     session: Option<Session>,
     /// The engine's lost-event counter of the attached instance.
     events: Option<Arc<Events>>,
+    /// `open` records whose `close` has not come, by connection number.
+    open: HashMap<u64, Map<String, Value>>,
+    /// The engine's lost-event count already reported in a note.
+    lost_seen: u64,
 }
 
 struct Attached {
@@ -269,11 +273,14 @@ impl Journal {
             return;
         }
         self.set_names(info);
+        // Whatever the previous engine left open is over with it.
+        self.close_open("engine stopped");
         let rx = events.subscribe(CAPACITY);
         {
             let mut inner = self.inner.lock();
             inner.events = Some(events.clone());
-            // Connection numbers start over with every engine.
+            inner.lost_seen = 0;
+            // Connection numbers are unique between engines; the maps are per engine.
             inner.apps.clear();
             inner.owners.clear();
         }
@@ -290,6 +297,7 @@ impl Journal {
         let mut task = a.task;
         if tokio::time::timeout(Duration::from_secs(3), &mut task).await.is_err() {
             task.abort();
+            self.close_open("engine stopped");
             self.finish_session();
         }
     }
@@ -410,8 +418,45 @@ impl Journal {
             let events = std::mem::take(&mut batch);
             self.ingest(events).await;
         }
+        self.close_open("engine stopped");
         self.finish_session();
         self.inner.lock().events = None;
+    }
+
+    /// Closes every connection that is still open in the journal with `reason`: the
+    /// engine that carried them is gone (stopped, replaced), so they cannot end any
+    /// other way and must not show as open for hours.
+    fn close_open(&self, reason: &str) {
+        let open = std::mem::take(&mut self.inner.lock().open);
+        if open.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        let mut conns: Vec<_> = open.into_iter().collect();
+        conns.sort_unstable_by_key(|(c, _)| *c);
+        let records = conns
+            .into_iter()
+            .map(|(conn, o)| {
+                let start = o.get("ts").and_then(Value::as_u64).unwrap_or(now);
+                let mut c = Map::new();
+                c.insert("ev".into(), json!("close"));
+                c.insert("conn".into(), json!(conn));
+                c.insert("start".into(), json!(start));
+                c.insert("end".into(), json!(now));
+                for k in ["net", "inbound", "src", "dst", "host", "app"] {
+                    if let Some(v) = o.get(k) {
+                        c.insert(k.into(), v.clone());
+                    }
+                }
+                c.insert("route".into(), json!(""));
+                c.insert("up".into(), json!(0));
+                c.insert("down".into(), json!(0));
+                c.insert("ms".into(), json!(now.saturating_sub(start)));
+                c.insert("reason".into(), json!(reason));
+                Value::Object(c)
+            })
+            .collect();
+        self.push(records);
     }
 
     /// Engine events → records with server names and owners, into the ring and the report.
@@ -471,7 +516,35 @@ impl Journal {
                 rec.insert("app".into(), json!(app));
             }
         }
-        self.push(records.into_iter().map(Value::Object).collect());
+        let mut records: Vec<Value> = {
+            let mut inner = self.inner.lock();
+            for r in &records {
+                let Some(conn) = conn_of(r) else { continue };
+                match r.get("ev").and_then(Value::as_str) {
+                    Some("open") if inner.open.len() < CAPACITY => {
+                        inner.open.insert(conn, r.clone());
+                    }
+                    Some("close") => {
+                        inner.open.remove(&conn);
+                    }
+                    _ => {}
+                }
+            }
+            records.into_iter().map(Value::Object).collect()
+        };
+        // Lost events may include the `close` of a connection shown as open: say so.
+        let lost = self.lost();
+        {
+            let mut inner = self.inner.lock();
+            if lost > inner.lost_seen {
+                let text = format!(
+                    "Потеряно событий журнала: {lost}. Часть соединений может показываться открытыми, хотя уже закрыта"
+                );
+                records.push(json!({"ev": "note", "ts": now_ms(), "category": "journal", "text": text, "lost": lost}));
+                inner.lost_seen = lost;
+            }
+        }
+        self.push(records);
     }
 
     /// `server` (and `from_server`/`to_server` of a switch): the server names of the tags.
@@ -700,7 +773,7 @@ mod tests {
         j.detach().await;
         assert!(!j.active().await);
         let page = j.page(0).await;
-        assert_eq!(page.records.len(), 4, "{:?}", page.records);
+        assert_eq!(page.records.len(), 5, "{:?}", page.records);
         assert_eq!(page.records[0]["app"], "Telegram");
         assert!(page.records[1].get("app").is_none());
         let closed = &page.records[3];
@@ -710,16 +783,82 @@ mod tests {
         assert_eq!(reports.len(), 1);
         let text = std::fs::read_to_string(dir.join(&reports[0].name)).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 6, "{text}");
+        assert_eq!(lines.len(), 7, "{text}");
         assert!(lines[0].contains(r#""ev":"header""#) && lines[0].contains("Только заблокированные"));
         assert!(!text.contains("supersecret-token"));
-        assert!(lines[5].contains(r#""ev":"end""#));
+        assert!(lines[6].contains(r#""ev":"end""#));
         let snap = j.save_snapshot(&[page.records[3]["seq"].as_u64().unwrap_or(0)], "только ошибки");
         let snap = std::fs::read_to_string(snap.unwrap_or_default()).unwrap_or_default();
         assert_eq!(snap.lines().count(), 2);
         assert!(snap.contains("только ошибки"));
         j.clear();
         assert!(j.page(0).await.records.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn ctx_on() -> JournalContext {
+        JournalContext { enabled: true, keep: 3, ..Default::default() }
+    }
+
+    fn reason_of(records: &[Value], conn: u64) -> Vec<String> {
+        records
+            .iter()
+            .filter(|r| r["ev"] == "close" && r["conn"] == conn)
+            .map(|r| r["reason"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// Connections still open when the engine stops (or is replaced) are closed in the
+    /// journal exactly once with `engine stopped`; closed ones are left alone.
+    #[tokio::test]
+    async fn open_connections_close_when_the_engine_stops() {
+        let dir = std::env::temp_dir().join(format!("unbihex-journal-{}", uuid::Uuid::new_v4()));
+        let j = Arc::new(Journal::new(dir.clone()));
+        j.set_context(ctx_on());
+        let events = Arc::new(Events::default());
+        j.attach(events.clone(), &info()).await;
+        events.emit(open(1, 5000));
+        events.emit(open(2, 6000));
+        events.emit(close(1, 5000));
+        j.detach().await;
+        let page = j.page(0).await;
+        assert_eq!(reason_of(&page.records, 1), ["timeout"]);
+        assert_eq!(reason_of(&page.records, 2), ["engine stopped"]);
+        // A replaced engine: the leftovers of the first one are closed at attach.
+        let first = Arc::new(Events::default());
+        j.attach(first.clone(), &info()).await;
+        first.emit(open(7, 5000));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        j.inner.lock().events = None;
+        let second = Arc::new(Events::default());
+        // Simulate a lost detach: the old drain task is gone, the record stays open.
+        if let Some(a) = j.attached.lock().await.take() {
+            a.task.abort();
+        }
+        j.attach(second, &info()).await;
+        assert_eq!(reason_of(&j.page(0).await.records, 7), ["engine stopped"]);
+        j.detach().await;
+        assert_eq!(reason_of(&j.page(0).await.records, 7), ["engine stopped"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// When the journal lost events, a note says that open connections may be stale.
+    #[tokio::test]
+    async fn lost_events_are_noted() {
+        let dir = std::env::temp_dir().join(format!("unbihex-journal-{}", uuid::Uuid::new_v4()));
+        let j = Arc::new(Journal::new(dir.clone()));
+        j.set_context(ctx_on());
+        let events = Arc::new(Events::default());
+        j.attach(events.clone(), &info()).await;
+        // The drain task cannot run until this test yields: the channel overflows.
+        events.emit(open(1, 5000));
+        for _ in 0..(CAPACITY + 50) {
+            events.note("t", "x");
+        }
+        assert!(events.dropped() > 0);
+        j.detach().await;
+        let page = j.page(0).await;
+        assert!(page.records.iter().any(|r| r["ev"] == "note" && r["category"] == "journal" && r["lost"].as_u64().unwrap_or(0) > 0));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
