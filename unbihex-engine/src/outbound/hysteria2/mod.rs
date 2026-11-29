@@ -3,6 +3,7 @@
 
 // By dubr1k (github.com/dubr1k), PR #33.
 
+mod chain_socket;
 mod protocol;
 mod salamander;
 
@@ -152,6 +153,16 @@ impl Hysteria2Outbound {
             // packets avoid probing an MTU which forgets this extra overhead.
             transport.mtu_discovery_config(None);
         }
+        if server.via.is_some() {
+            // The datagram channel of the hop in front (SPEC §11.19) has no path
+            // MTU to probe: QUIC's minimum, fixed. No segmentation offload, no
+            // ECN (the socket reports none).
+            transport
+                .initial_mtu(chain_socket::QUIC_MIN_PAYLOAD as u16)
+                .min_mtu(chain_socket::QUIC_MIN_PAYLOAD as u16)
+                .mtu_discovery_config(None)
+                .enable_segmentation_offload(false);
+        }
         client_config.transport_config(Arc::new(transport));
         Ok(Self {
             tag: cfg.tag.clone(),
@@ -185,8 +196,14 @@ impl Hysteria2Outbound {
             )));
         }
         let mut last = Error::protocol("hysteria2: no server addresses");
-        for addr in &self.server.addrs {
-            match tokio::time::timeout(CONNECT_TIMEOUT, self.dial(*addr)).await {
+        // A chained server is dialed once, over the hop in front; never by address.
+        let targets: Vec<Option<std::net::SocketAddr>> = if self.server.via.is_some() {
+            vec![None]
+        } else {
+            self.server.addrs.iter().copied().map(Some).collect()
+        };
+        for addr in targets {
+            match tokio::time::timeout(CONNECT_TIMEOUT, self.dial(addr)).await {
                 Ok(Ok(conn)) => {
                     let conn = Arc::new(conn);
                     cached.connection = Some(conn.clone());
@@ -201,13 +218,30 @@ impl Hysteria2Outbound {
         Err(last)
     }
 
-    async fn dial(&self, addr: std::net::SocketAddr) -> Result<Connection> {
-        // Protect/pin the UDP socket BEFORE handing it to Quinn. Endpoint::client
-        // would create an unprotected socket and loop through mobile/desktop TUN.
-        let socket = self.sockets.udp_bind(addr.is_ipv6()).await?.into_std()?;
+    /// Opens the QUIC connection: to `addr`, or, for a chained server (`None`),
+    /// over a UDP flow of the hop in front. No socket of this device meets a
+    /// chained server, and a failed hop is an error, never a direct dial.
+    async fn dial(&self, addr: Option<std::net::SocketAddr>) -> Result<Connection> {
         use quinn::Runtime;
         let runtime = Arc::new(quinn::TokioRuntime);
-        let mut socket = runtime.wrap_udp_socket(socket).map_err(quic_error)?;
+        let (mut socket, addr): (Arc<dyn quinn::AsyncUdpSocket>, _) = match addr {
+            Some(addr) => {
+                // Protect/pin the UDP socket BEFORE handing it to Quinn. Endpoint::client
+                // would create an unprotected socket and loop through mobile/desktop TUN.
+                let socket = self.sockets.udp_bind(addr.is_ipv6()).await?.into_std()?;
+                (runtime.wrap_udp_socket(socket).map_err(quic_error)?, addr)
+            }
+            None => {
+                let virt = chain_socket::virtual_peer(&self.server.host, self.server.port);
+                let stream = self.server.udp(&self.sockets, virt.is_ipv6()).await?;
+                // Salamander adds its salt to every QUIC packet.
+                let overhead = if self.salamander_password.is_some() { 8 } else { 0 };
+                let hop = self.server.via.as_ref().map(|v| v.outbound().tag().to_string());
+                let socket = chain_socket::ChainUdpSocket::new(stream, virt, overhead)
+                    .map_err(|e| e.in_hop(hop.as_deref().unwrap_or_default()))?;
+                (socket, virt)
+            }
+        };
         if let Some(password) = &self.salamander_password {
             socket = Arc::new(salamander::SalamanderSocket::new(socket, password.clone()));
         }

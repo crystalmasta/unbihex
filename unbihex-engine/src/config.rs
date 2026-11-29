@@ -513,6 +513,60 @@ impl OutboundConfig {
             .is_none_or(|d| find(d).is_some_and(|o| o.udp_capable_at(all, depth + 1)))
     }
 
+    /// The `detour` of a hysteria2 outbound that has one, also behind a link:
+    /// hysteria2 runs QUIC over the UDP flow of the server in front (SPEC §11.19).
+    pub fn hysteria2_detour(&self) -> Option<&str> {
+        match self {
+            OutboundConfig::Hysteria2(c) => c.detour.as_deref(),
+            OutboundConfig::Link(l)
+                if matches!(
+                    crate::link::parse_link(l.url.expose(), &l.tag),
+                    Ok(OutboundConfig::Hysteria2(_))
+                ) =>
+            {
+                l.detour.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether datagrams sent through this outbound ride on a TCP stream
+    /// somewhere along the chain (VLESS, VMess, Trojan, TrustTunnel carry them
+    /// as frames of a stream). Shadowsocks and hysteria2 do only when the
+    /// server in front of them does.
+    pub fn udp_over_tcp(&self, all: &[OutboundConfig]) -> bool {
+        self.udp_over_tcp_at(all, 0)
+    }
+
+    fn udp_over_tcp_at(&self, all: &[OutboundConfig], depth: usize) -> bool {
+        if depth > crate::outbound::MAX_CHAIN + 1 {
+            return false;
+        }
+        let find = |tag: &str| all.iter().find(|o| o.tag() == tag);
+        match self {
+            OutboundConfig::Vless(_)
+            | OutboundConfig::Vmess(_)
+            | OutboundConfig::Trojan(_)
+            | OutboundConfig::Trusttunnel(_) => true,
+            OutboundConfig::Hysteria2(_) | OutboundConfig::Shadowsocks(_) => self
+                .detour()
+                .and_then(find)
+                .is_some_and(|o| o.udp_over_tcp_at(all, depth + 1)),
+            OutboundConfig::Balancer(b) => b
+                .outbounds
+                .iter()
+                .filter_map(|m| find(m))
+                .any(|o| o.udp_over_tcp_at(all, depth + 1)),
+            OutboundConfig::Link(l) => crate::link::parse_link(l.url.expose(), &l.tag)
+                .map(|mut p| {
+                    p.set_detour(l.detour.clone());
+                    p
+                })
+                .is_ok_and(|p| p.udp_over_tcp_at(all, depth + 1)),
+            _ => false,
+        }
+    }
+
     /// The proxy server host and port, if this outbound talks to a remote server.
     pub fn server(&self) -> Option<(&str, u16)> {
         match self {
@@ -1970,6 +2024,21 @@ impl Config {
         }
         // After the balancers' own checks: chains, cycles and their depth (SPEC §11.19).
         crate::outbound::build_order(&self.outbounds)?;
+        // QUIC needs the UDP flow of the server in front (SPEC §11.19).
+        for o in &self.outbounds {
+            if let Some(d) = o.hysteria2_detour()
+                && self
+                    .outbounds
+                    .iter()
+                    .find(|a| a.tag() == d)
+                    .is_some_and(|a| !a.udp_capable(&self.outbounds))
+            {
+                return Err(Error::config(format!(
+                    "outbound {}: detour target {d} cannot carry UDP",
+                    o.tag()
+                )));
+            }
+        }
         if let Some(f) = &self.route.final_outbound
             && !out_tags.contains(f.as_str())
         {
@@ -2077,6 +2146,59 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("outbound x: chain longer than 3"), "{e}");
+    }
+
+    #[test]
+    fn hysteria2_needs_a_server_in_front_that_carries_udp() {
+        let hy = |detour: &str| {
+            format!(
+                r#"{{"type":"hysteria2","tag":"h","server":"192.0.2.9","port":443,"password":"pw","detour":"{detour}"}}"#
+            )
+        };
+        let vless = r#"{"type":"vless","tag":"v","server":"192.0.2.2","port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","allow_plaintext":true}"#;
+        let ss = r#"{"type":"shadowsocks","tag":"s","server":"192.0.2.3","port":443,"method":"chacha20-ietf-poly1305","password":"p"}"#;
+        // A through which UDP passes: allowed.
+        for a in [vless, ss] {
+            let j = format!(r#"{{"outbounds":[{a},{}]}}"#, hy(if a == vless { "v" } else { "s" }));
+            Config::from_json(&j).unwrap();
+        }
+        // socks and naive cannot carry it: refused at load, naming both.
+        let j = format!(r#"{{"outbounds":[{{"type":"socks","tag":"k","server":"192.0.2.4","port":1080}},{}]}}"#, hy("k"));
+        let e = Config::from_json(&j).unwrap_err().to_string();
+        assert!(e.contains("outbound h: detour target k cannot carry UDP"), "{e}");
+        // Through a server that is itself behind one that cannot.
+        let j = format!(
+            r#"{{"outbounds":[{{"type":"socks","tag":"k","server":"192.0.2.4","port":1080}},{},{}]}}"#,
+            vless.replace(r#""allow_plaintext":true"#, r#""allow_plaintext":true,"detour":"k""#),
+            hy("v")
+        );
+        let e = Config::from_json(&j).unwrap_err().to_string();
+        assert!(e.contains("detour target v cannot carry UDP"), "{e}");
+        // The same through a link to a hysteria2 server.
+        let j = r#"{"outbounds":[{"type":"socks","tag":"k","server":"192.0.2.4","port":1080},
+            {"type":"link","tag":"l","url":"hysteria2://pw@192.0.2.9:443/?sni=hy.test","detour":"k"}]}"#;
+        let e = Config::from_json(j).unwrap_err().to_string();
+        assert!(e.contains("outbound l: detour target k cannot carry UDP"), "{e}");
+    }
+
+    #[test]
+    fn udp_over_tcp_is_found_along_the_chain() {
+        let c = Config::from_json(
+            r#"{"outbounds":[
+                {"type":"vless","tag":"v","server":"192.0.2.2","port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","allow_plaintext":true},
+                {"type":"shadowsocks","tag":"s","server":"192.0.2.3","port":443,"method":"chacha20-ietf-poly1305","password":"p"},
+                {"type":"shadowsocks","tag":"sv","server":"192.0.2.3","port":443,"method":"chacha20-ietf-poly1305","password":"p","detour":"v"},
+                {"type":"hysteria2","tag":"h","server":"192.0.2.9","port":443,"password":"pw","detour":"sv"},
+                {"type":"balancer","tag":"g","outbounds":["s","v"]}]}"#,
+        )
+        .unwrap();
+        let over_tcp = |t: &str| c.outbounds.iter().find(|o| o.tag() == t).unwrap().udp_over_tcp(&c.outbounds);
+        // Real UDP all the way: no. A stream carries it at the VLESS: yes, also
+        // when a UDP-carrying server sits in between.
+        assert!(!over_tcp("s") && over_tcp("v") && over_tcp("sv") && over_tcp("h"));
+        assert!(over_tcp("g"));
+        assert_eq!(c.outbounds[3].hysteria2_detour(), Some("sv"));
+        assert_eq!(c.outbounds[0].hysteria2_detour(), None);
     }
 
     #[test]
