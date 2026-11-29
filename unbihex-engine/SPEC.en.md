@@ -197,6 +197,7 @@ up, the system resolver answers with fake IPs). Loaded geosite/geoip data is reu
     { "type": "shadowsocks", "tag": "ss", "server": "1.2.3.4", "port": 8388,
       "method": "chacha20-ietf-poly1305", "password": "secret" },
     { "type": "socks", "tag": "socks-out", "server": "10.0.0.5", "port": 1080, "username": "u", "password": "p" },
+    { "type": "vless", "tag": "exit", "server": "exit.example", "port": 443, "uuid": "…", "detour": "proxy" },
     { "type": "direct", "tag": "direct" },
     { "type": "block",  "tag": "block" }
   ],
@@ -244,6 +245,11 @@ Outbound fields are described in §11, rules in §6, DNS in §8.
   path with MTU 1500 autotuning gave 64 MB/s against 55, without the drops to 1 MB/s seen with 4 MiB) or
   65,536…16,777,216 bytes; it is a ceiling for `SO_RCVBUF`/`SO_SNDBUF`, and the OS caps it by `net.core.{r,w}mem_max`.
 - `limits` defaults are as in the example.
+- `detour` (§11.19) is the tag of another outbound the connection to this outbound's server goes through. `vless`,
+  `hysteria2`, `vmess`, `trojan`, `trusttunnel`, `naive`, `shadowsocks`, `socks` and `link` have it; `balancer`,
+  `direct` and `block` do not (`deny_unknown_fields`). Config errors: an unknown tag (`outbound X: detour "Y" not
+  found`), `direct` or `block` as the target, a cycle (also through a balancer, also an outbound on itself), a chain of
+  more than 3 servers (`outbound X: chain longer than 3`). The target may be a balancer.
 
 ### 5.3 `tun` defaults
 
@@ -543,6 +549,9 @@ The socket is created with `socket2` and configured **before** `connect`/`bind`,
   to; it replaces the platform's binding, and a missing interface fails the start.
 - TCP: `TCP_NODELAY`, keepalive 30 s (interval 10 s), buffers from `limits.socket_buffer` (§5.2).
 - On desktop the client also routes the proxy server addresses around the TUN (§12).
+- Sockets are created for the **first** hop of a chain (§11.19) only: every later hop goes inside the stream of the one
+  before and has no device socket, so it needs no loop protection. The engine never creates an outgoing socket to a
+  server that has a `detour`.
 
 ---
 
@@ -885,6 +894,9 @@ Public specification: https://v2.hysteria.network/docs/developers/Protocol/
   same error at once instead of waiting 10 s each.
 - Bandwidth (Brutal) is not used: congestion control is quinn's default. Not implemented: Hysteria 1, port hopping, ECH,
   other obfs. Details and verification commands: [HYSTERIA2.md](HYSTERIA2.md).
+- **Behind a `detour`** (§11.19) Hysteria 2 runs over the UDP channel of the hop before it: instead of a socket QUIC gets
+  an adapter to that hop's `connect_udp`, and the Hysteria 2 TCP streams ride the same QUIC. The hop must be
+  `udp_capable` and its channel MTU at least 1200; port hopping is not supported with `detour`. Details: §11.19.
 
 ### 11.8 Shadowsocks AEAD
 
@@ -1057,6 +1069,12 @@ they are.
   `Unsupported` for UDP (SOCKS5) is not a failure.
 - `Instance::balancers()` gives every balancer's current member (the one the last connection went through) and the
   members' state (`alive`, `delay_ms`). The checks stop when a hot reload replaces the balancer.
+- A balancer and `detour` (§11.19): a balancer may be the target of a `detour` (the hop in front of a server is then
+  picked for every new connection; live streams stay on their hop), and a member may have a `detour` (the member's
+  health is the path through the hop in front of it: a failure of that hop makes the member unhealthy). Several members
+  with the same `detour` share one instance of the hop in front of them. A member whose hop could not be built is left
+  out with a warning, like a member whose name does not resolve. A member whose `detour` is its own group is a cycle (a
+  config error).
 
 ### 11.17 NaiveProxy
 
@@ -1100,6 +1118,64 @@ is a NaiveProxy client (issue #15), as NaiveProxy and sing-box (`protocol/naive`
   200, or a body-less `grpc-status` other than 0, is an error (12 means "no such service", a wrong `serviceName`).
   Closing the write side is END_STREAM; the end of the answer (trailers or RST_STREAM NO_ERROR) ends the read.
 
+### 11.19 Chains (`detour`)
+
+Client → A → B [→ C] → internet: the site sees only the last server, A sees the connection to B but not its content.
+Equivalents: Xray `dialerProxy`, sing-box `detour`.
+
+```json
+{ "type": "vless", "tag": "a", "server": "a.example", "port": 443, "uuid": "…" },
+{ "type": "trojan", "tag": "b", "server": "b.example", "port": 443, "password": "…", "detour": "a" }
+```
+
+- **Length.** Up to 3 servers in a row (A → B → C, `detour` depth ≤ 2); for a balancer the worst member counts.
+  Fallback to direct is forbidden. "2 by default" is a client setting; the engine always allows 3.
+- **Build.** Outbounds are built in topological order (`build_order`): what an outbound needs (the target of its
+  `detour`, the members of a balancer) is built first, the rest in config order. The errors of `build_order` are those
+  of the config check (§5.2); it does not recurse. A hot reload rebuilds everything.
+- **How a connection goes.** Instead of a TCP socket, hop B asks A for a stream: `A.connect_tcp` to B's `host:port`.
+  From there it is an ordinary server: TLS, REALITY, uTLS, WebSocket, gRPC, XHTTP, Mux, Vision and B's protocol header
+  all travel inside A's stream. The uTLS fingerprint is visible to the first hop only. Every new B stream opens a new
+  A connection (unless A has Mux or an `xhttp` pool), so Mux on A is recommended. Vision on B pads; its raw read (direct
+  copy) is over A's stream, not a socket.
+- **DNS.** B's name goes to A as a name (an IP literal as an IP) and is resolved on A's side by its resolver; the answer
+  may differ from the local one. B's name is never resolved locally, `server_resolver` is not called for it, and when A
+  does not answer there is no local resolution in its place.
+- **Fail-closed.** Any hop error (connect, handshake, authentication) is a connection error; there is no direct
+  connection to B, no fallback to direct and no retry around the chain. A hop error names the hop:
+  `chain: hop "a": …` (the hop nearest the failure; in a nested chain the innermost); a failure of B itself carries no
+  hop prefix. The reason (`timeout`, `handshake`, …) is taken from the inner error.
+- **`fragment`** on a server with a `detour` is ignored with a warning: B's ClientHello is encrypted by A's layer.
+  Fragmentation belongs on the first hop. For `trusttunnel` with a `detour` the first of `addresses` is used.
+- **Bypass routes (§12).** `Instance::server_ips()` holds the addresses of the first hop only: the `ServerEndpoint` of a
+  server with a `detour` has none. A server behind a `detour` cannot loop through the TUN because it travels inside A's
+  stream.
+- **Balancers.** §11.16.
+
+**UDP** (the target behaviour; for now the engine answers `Unsupported`, see "Status" below). The `PacketStream` from
+`A.connect_udp(Session{ target = B })` is a datagram channel to one address, B: every outgoing datagram of B goes into
+it, every incoming one comes out of it, and A's protocol encodes the address of the packet to B.
+- *Shadowsocks-UDP as B:* `SsUdp` holds a `Box<dyn PacketStream>` from `ServerEndpoint::udp` instead of a `UdpSocket`;
+  the encryption and the address header do not change. If A cannot do UDP, only the UDP flow fails (naming the hop); TCP
+  works.
+- *Hysteria 2 as B:* `ChainUdpSocket` implements `quinn::AsyncUdpSocket` over a `Box<dyn PacketStream>` (send queue 32,
+  receive queue 64 datagrams; two tasks, aborted on drop). `Transmit.destination` is ignored; quinn's peer is virtual
+  (B's IP literal, else the reserved `240.0.0.1:port`) and the same value is returned as `RecvMeta.addr`; SNI and
+  certificate checks go by `server`. GSO, GRO and ECN are off. Salamander wraps it unchanged.
+- *MTU:* B's QUIC starts with `initial_mtu = min_mtu = 1200` and MTU discovery off. If A's
+  `PacketStream::max_payload()` is below 1200 the error is `chain: hop … cannot carry QUIC packets` and B does not
+  start. If A carries datagrams over TCP (VLESS, VMess, Trojan, TrustTunnel) QUIC rides a TCP channel and may lose
+  speed: one `warn` per build.
+- *Validation:* Hysteria 2 with a `detour` to an A that cannot do UDP (`socks`, `naive`; for a balancer any such member,
+  for a chain any such hop) is the config error `detour target Y cannot carry UDP (needed by hysteria2)`; port hopping
+  with `detour` is an error. At run time (`A.connect_udp` failed) the error names the hop and Hysteria 2's usual
+  reconnect backoff applies, with no fallback to direct. A dying A closes the QUIC connection; the next connection
+  dials again through A.
+- `Outbound::udp_capable()` (`true` by default; `false` for SOCKS5 and NaiveProxy; for a balancer all its members) is
+  a defence for outbounds built without the config check; `OutboundConfig::udp_capable` gives the same statically.
+- **Status.** TCP, the config check and `udp_capable` are implemented. Hysteria 2 with a `detour` and Shadowsocks-UDP
+  behind a `detour` still answer `Unsupported`.
+
 ---
 
 ## 12. Desktop system network
@@ -1111,6 +1187,8 @@ The engine does not change system routes or DNS. The client does it
 - The default route is **not replaced**: the half routes `0.0.0.0/1` and `128.0.0.0/1` (and `::/1`, `8000::/1` with
   IPv6) are added through the TUN. Existing routes stay, and the rollback is simple.
 - Each proxy server address gets a host route through the original gateway and physical interface.
+- For a chain (§11.19) only the first hop gets a host route: the others travel inside its stream and have no device
+  socket.
 - **Linux:** `ip route add …`, LAN addresses of the system DNS servers get `ip route replace <dns> dev <tun>` (so DNS
   is captured); DNS: `resolvectl dns <tun> <dns>` and `resolvectl domain <tun> '~.'`.
 - **macOS:** `route -n add …`; DNS: `networksetup -setdnsservers <service> <dns>`, keeping the previous value.
@@ -1211,6 +1289,8 @@ Android notification. A running connection takes the new settings by a hot reloa
   `trusted_sha256` / `pcs` (§11.2); Hysteria 2, NaiveProxy and TrustTunnel
   still refuse them. Unencrypted VLESS only with `allow_plaintext`.
 - An open proxy (SOCKS/HTTP without `users` off loopback) is a config error.
+- A chain (§11.19) opens no way around itself: an error of any hop is a connection error, there is no direct connection
+  to B and no fallback to direct, neither on a retry nor in a balancer; only the first hop reaches `server_ips`.
 
 ---
 
