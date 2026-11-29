@@ -14,11 +14,10 @@ use unbihex_engine::address::TargetAddr;
 use unbihex_engine::config::OutboundConfig;
 use unbihex_engine::dns::{DnsClient, Resolver};
 use unbihex_engine::net::{InterfaceBinding, ProtectFn, SocketFactory};
-use unbihex_engine::outbound::{OutboundContext, build_outbound};
+use unbihex_engine::outbound::{OutboundContext, build_outbounds};
 use unbihex_engine::session::{Network, Session};
 
 use crate::error::{ClientError, Result};
-use crate::links::outbound_json;
 use crate::model::{PingMethod, Server};
 
 /// Endpoint that answers `204 No Content` over plain HTTP.
@@ -39,8 +38,19 @@ pub struct PingEnv {
     pub own_dns: Option<unbihex_engine::config::DnsConfig>,
 }
 
+/// The method that really runs for `server`. Through a chain only the real test
+/// says anything: TCP and ICMP would measure the way to the last server directly,
+/// which is wrong and a leak around the chain.
+pub fn effective_method(server: &Server, method: PingMethod) -> PingMethod {
+    match method {
+        PingMethod::Tcp | PingMethod::Icmp if server.via.is_some() => PingMethod::ProxyGet,
+        m => m,
+    }
+}
+
 /// Measures the delay to `server` with `method`, in milliseconds.
 pub async fn measure(server: &Server, method: PingMethod, env: &PingEnv) -> Result<u32> {
+    let method = effective_method(server, method);
     let fut = async {
         match method {
             PingMethod::ProxyGet => http_delay(server, env, "GET").await,
@@ -88,8 +98,11 @@ pub(crate) async fn server_ip(resolver: &Resolver, host: &str) -> Result<IpAddr>
 
 /// GET or HEAD through the server: time until the HTTP status line arrives.
 async fn http_delay(server: &Server, env: &PingEnv, method: &str) -> Result<Duration> {
-    let ob_json = outbound_json(server)?;
-    let cfg: OutboundConfig = serde_json::from_value(ob_json)?;
+    // With `via` the servers in front are built first and the test rides through them.
+    let cfgs = crate::plan::test_outbounds(server)?
+        .into_iter()
+        .map(serde_json::from_value::<OutboundConfig>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let (sockets, resolver) = test_net(env);
     let ctx = OutboundContext {
         sockets,
@@ -97,7 +110,10 @@ async fn http_delay(server: &Server, env: &PingEnv, method: &str) -> Result<Dura
         server_resolver: resolver,
         fakeip: None,
     };
-    let outbound = build_outbound(&cfg, &ctx).await?;
+    let outbound = build_outbounds(&cfgs, &ctx)
+        .await?
+        .pop()
+        .ok_or_else(|| ClientError::State("нет выхода для проверки".into()))?;
     let target: TargetAddr = format!("{TEST_HOST}:80").parse()?;
     let sess = Session {
         network: Network::Tcp,
@@ -336,7 +352,20 @@ mod icmp {
 
 /// Short Russian text for a ping failure.
 pub fn describe_error(e: &ClientError) -> String {
+    describe_text(&e.to_string())
+}
+
+/// [`describe_error`] for a server reached through `hops` ([`Server::hops`]): a
+/// failure of one of them reads `первый сервер (имя) недоступен: таймаут`.
+pub fn describe_chain_error(e: &ClientError, hops: &[Server]) -> String {
     let s = e.to_string();
+    match crate::chain::explain_hop(&s, hops) {
+        Some((head, reason)) => format!("{head}: {}", describe_text(&reason)),
+        None => describe_text(&s),
+    }
+}
+
+fn describe_text(s: &str) -> String {
     let l = s.to_ascii_lowercase();
     if l.contains("таймаут") || l.contains("timed out") {
         "таймаут".into()

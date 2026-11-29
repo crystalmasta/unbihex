@@ -102,6 +102,10 @@ fn blank(protocol: &str) -> Server {
         auto_excluded: false,
         fingerprint: None,
         trusted_sha256: None,
+        via: None,
+        hops: Vec::new(),
+        via_name: None,
+        chain_error: false,
         can_trust: false,
     }
 }

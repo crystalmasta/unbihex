@@ -38,6 +38,8 @@ pub struct Fetched {
     pub web_page_url: Option<String>,
     /// The body was an Xray or sing-box JSON config, not share links.
     pub json: bool,
+    /// For a JSON config, per link: the server it goes through (empty otherwise).
+    pub via: Vec<Option<crate::jsonsub::ViaRef>>,
 }
 
 /// Request options.
@@ -564,6 +566,7 @@ async fn fetch_as(url: &str, opts: &FetchOptions, ua: &str, proxy: Option<&Local
         web_page_url: header("profile-web-page-url"),
         links: Vec::new(),
         json: false,
+        via: Vec::new(),
     };
     if out.title.is_none() {
         out.title = header("content-disposition").and_then(|h| filename_of(&h));
@@ -574,35 +577,46 @@ async fn fetch_as(url: &str, opts: &FetchOptions, ua: &str, proxy: Option<&Local
             BodyError::Read(e) => format!("ошибка чтения ответа: {e}"),
         })
     })?;
-    (out.links, out.json) = parse_body_kind(&String::from_utf8_lossy(&body))?;
+    let parsed = parse_body_kind(&String::from_utf8_lossy(&body))?;
+    (out.links, out.via, out.json) = (parsed.links, parsed.via, parsed.json);
     Ok(out)
 }
 
 /// Extracts share links from a subscription body (plain or base64).
 pub fn parse_body(body: &str) -> Result<Vec<String>> {
-    parse_body_kind(body).map(|(links, _)| links)
+    parse_body_kind(body).map(|p| p.links)
+}
+
+/// A parsed subscription body.
+struct Parsed {
+    links: Vec<String>,
+    /// Chains of a JSON config, per link (empty for share links).
+    via: Vec<Option<crate::jsonsub::ViaRef>>,
+    /// The body was a JSON config.
+    json: bool,
 }
 
 /// [`parse_body`], and whether the body was a JSON config.
-fn parse_body_kind(body: &str) -> Result<(Vec<String>, bool)> {
+fn parse_body_kind(body: &str) -> Result<Parsed> {
     let body = body.trim_start_matches('\u{feff}').trim();
     if body.is_empty() {
         return Err(ClientError::Subscription("подписка пустая".into()));
     }
     if (body.starts_with('{') || body.starts_with('['))
-        && let Some(links) = crate::jsonsub::links_from_json(body)
-        && !links.is_empty()
+        && let Some(i) = crate::jsonsub::import_from_json(body)
+        && !i.links.is_empty()
     {
-        return Ok((links, true));
+        return Ok(Parsed { links: i.links, via: i.via, json: true });
     }
+    let plain = |links| Parsed { links, via: Vec::new(), json: false };
     let links = links_in(body);
     if !links.is_empty() {
-        return Ok((links, false));
+        return Ok(plain(links));
     }
     if let Some(decoded) = b64_decode(body).and_then(|b| String::from_utf8(b).ok()) {
         let links = links_in(&decoded);
         if !links.is_empty() {
-            return Ok((links, false));
+            return Ok(plain(links));
         }
     }
     let kind = if body.starts_with('{') || body.starts_with('[') {

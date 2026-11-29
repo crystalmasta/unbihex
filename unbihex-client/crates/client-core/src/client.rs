@@ -1,5 +1,6 @@
 //! The client facade used by the app: persistent data plus the controller.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,7 +12,8 @@ use crate::error::{ClientError, Result};
 use crate::geo::Geo;
 use crate::links::{b64_decode, is_share_link, parse_server};
 use crate::model::{AppData, AutoTemplate, Server, Settings, Subscription, now_secs};
-use crate::ping::{describe_error, measure};
+use crate::chain;
+use crate::ping::{describe_chain_error, measure};
 use crate::trust;
 use crate::subscription::{Device, FetchOptions, JSON_USER_AGENT, fallback_name, fetch_with};
 
@@ -121,8 +123,17 @@ impl Client {
     /// A copy of everything for the UI.
     pub fn snapshot(&self) -> AppData {
         let mut d = self.data.read().clone();
+        let all = d.servers.clone();
         for s in &mut d.servers {
             s.can_trust = trust::can_hold_pin(s);
+            if let Some(v) = s.via {
+                s.via_name = all.iter().find(|a| a.id == v).map(|a| a.name.clone());
+                // A broken chain shows as the server's own reason; never as "direct".
+                if let Some(why) = chain::chain_problem(s, &all, d.settings.max_chain) {
+                    s.chain_error = true;
+                    s.unsupported.get_or_insert(why);
+                }
+            }
         }
         d
     }
@@ -184,10 +195,15 @@ impl Client {
     /// Adds subscription URLs and/or share links pasted by the user.
     pub async fn add_input(&self, text: &str) -> Result<AddReport> {
         let mut text = text.trim().to_string();
+        let mut report = AddReport::default();
+        let mut manual = Vec::new();
         // A config pasted from another client: Xray or sing-box JSON (issue #12).
         if text.starts_with('{') || text.starts_with('[') {
-            match crate::jsonsub::links_from_json(&text) {
-                Some(links) if !links.is_empty() => text = links.join("\n"),
+            match crate::jsonsub::import_from_json(&text) {
+                Some(i) if !i.links.is_empty() => {
+                    manual = servers_from_links(&i.links, &i.via, &mut report.errors);
+                    text.clear();
+                }
                 _ => {
                     return Err(ClientError::Input(
                         "в JSON нет серверов: нужен конфиг Xray или sing-box с outbounds".into(),
@@ -202,9 +218,7 @@ impl Client {
         {
             text = decoded;
         }
-        let mut report = AddReport::default();
         let mut sub_urls = Vec::new();
-        let mut manual = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let lower = line.to_ascii_lowercase();
             if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -226,10 +240,21 @@ impl Client {
         if !manual.is_empty() {
             report.servers += manual.len();
             self.mutate(|d| {
+                // A server that is there already keeps its id: the chains of the new
+                // ones that go through it follow.
+                let mut same: HashMap<Uuid, Uuid> = HashMap::new();
+                let mut fresh = Vec::new();
                 for s in manual {
-                    if !d.servers.iter().any(|o| o.subscription_id.is_none() && o.link == s.link) {
-                        d.servers.push(s);
+                    match d.servers.iter().find(|o| o.subscription_id.is_none() && o.link == s.link) {
+                        Some(o) => {
+                            same.insert(s.id, o.id);
+                        }
+                        None => fresh.push(s),
                     }
+                }
+                for mut s in fresh {
+                    s.via = s.via.map(|v| same.get(&v).copied().unwrap_or(v));
+                    d.servers.push(s);
                 }
                 d.ensure_selection();
             })?;
@@ -286,12 +311,10 @@ impl Client {
         let tunnel = self.controller.tunnel().await;
         match fetch_with(&url, &opts, tunnel.as_ref()).await {
             Ok(f) => {
-                let mut servers = Vec::new();
-                for link in &f.links {
-                    match parse_server(link) {
-                        Ok(s) => servers.push(s),
-                        Err(e) => tracing::debug!("skipped a subscription line: {e}"),
-                    }
+                let mut skipped = Vec::new();
+                let servers = servers_from_links(&f.links, &f.via, &mut skipped);
+                for e in skipped {
+                    tracing::debug!("skipped a subscription line: {e}");
                 }
                 let n = servers.len();
                 self.mutate(|d| {
@@ -471,6 +494,7 @@ impl Client {
                 list.iter_mut().for_each(|h| *h = h.trim().to_string());
             }
             // Changed by their own commands only (seven taps, the folder dialog).
+            s.max_chain = chain::clamp_max_chain(s.max_chain);
             s.dev_mode = d.settings.dev_mode;
             s.report_dir = d.settings.report_dir.clone();
             s.report_keep = s.report_keep.clamp(*crate::devlog::KEEP_RANGE.start(), *crate::devlog::KEEP_RANGE.end());
@@ -488,7 +512,7 @@ impl Client {
         if let Some(why) = &s.unsupported {
             return Err(ClientError::Unsupported(why.clone()));
         }
-        Ok(s)
+        with_hops(s, &d)
     }
 
     /// Tests the delay of `ids` (all supported servers when empty), reporting
@@ -498,7 +522,7 @@ impl Client {
         ids: &[Uuid],
         on_result: impl Fn(PingResult) + Send + Sync + 'static,
     ) -> Vec<PingResult> {
-        let servers: Vec<Server> = {
+        let servers: Vec<(Server, Option<String>)> = {
             let d = self.data.read();
             // The delay is measured with the fingerprint a connection would send.
             let fp = Some(d.settings.tls_fingerprint.trim().to_string()).filter(|f| !f.is_empty());
@@ -508,7 +532,14 @@ impl Client {
                 .cloned()
                 .map(|mut s| {
                     s.fingerprint = s.fingerprint.or_else(|| fp.clone());
-                    s
+                    // Through a chain the servers in front are tested with it.
+                    let chain = chain::chain_hops(&s, &d.servers, d.settings.max_chain).map(|hops| {
+                        s.hops = hops;
+                        for h in &mut s.hops {
+                            h.fingerprint = h.fingerprint.take().or_else(|| fp.clone());
+                        }
+                    });
+                    (s, chain.err())
                 })
                 .collect()
         };
@@ -517,14 +548,16 @@ impl Client {
         let sem = Arc::new(tokio::sync::Semaphore::new(PING_PARALLEL));
         let on_result = Arc::new(on_result);
         let mut set = tokio::task::JoinSet::new();
-        for s in servers {
+        for (s, chain_error) in servers {
             let (env, sem, cb) = (env.clone(), sem.clone(), on_result.clone());
             set.spawn(async move {
                 let _permit = sem.acquire_owned().await;
                 // TCP and ICMP only need the address, so they also test servers whose
                 // protocol the engine lacks.
                 let r = match &s.unsupported {
-                    Some(_) if method.uses_protocol() => PingResult {
+                    // A broken chain is never tested around itself.
+                    _ if chain_error.is_some() => PingResult { id: s.id, ms: None, error: chain_error },
+                    Some(_) if crate::ping::effective_method(&s, method).uses_protocol() => PingResult {
                         id: s.id,
                         ms: None,
                         error: Some("не поддерживается".into()),
@@ -540,7 +573,7 @@ impl Client {
                             PingResult {
                                 id: s.id,
                                 ms: None,
-                                error: Some(describe_error(&e)),
+                                error: Some(describe_chain_error(&e, &s.hops)),
                             }
                         }
                     },
@@ -576,6 +609,7 @@ impl Client {
         let first = self.selected_server()?;
         let mut out = vec![first.clone()];
         let d = self.data.read();
+        let max_chain = d.settings.max_chain;
         if d.settings.auto_select != crate::model::AutoSelect::Off {
             let template = d.active_template();
             out.extend(
@@ -586,8 +620,13 @@ impl Client {
                         Some(t) => t.servers.contains(&s.id),
                         None => s.subscription_id == first.subscription_id && !s.auto_excluded,
                     })
-                    .take(crate::plan::MAX_GROUP - 1)
-                    .cloned(),
+                    // A member whose chain is broken stays out of the group.
+                    .filter_map(|s| {
+                        let mut s = s.clone();
+                        s.hops = chain::chain_hops(&s, &d.servers, max_chain).ok()?;
+                        Some(s)
+                    })
+                    .take(crate::plan::MAX_GROUP - 1),
             );
         }
         Ok(out)
@@ -668,6 +707,40 @@ impl Client {
                 d.settings.whitelist_template = None;
             }
             Ok(())
+        })?
+    }
+
+    /// Sets the server `id` is reached through (`None`: directly), checking the
+    /// chain as a connection would: no cycle, no deleted or unsupported first server,
+    /// no more servers than `Settings::max_chain`. A change that would break the
+    /// chain of another server is refused too, so nothing silently stops working.
+    pub fn set_server_via(&self, id: Uuid, via: Option<Uuid>) -> Result<Server> {
+        self.mutate(|d| {
+            if !d.servers.iter().any(|s| s.id == id) {
+                return Err(ClientError::NotFound("сервер".into()));
+            }
+            if via == Some(id) {
+                return Err(ClientError::Input("сервер не может идти через самого себя".into()));
+            }
+            let broken = |servers: &[Server], max: u8| -> Vec<Uuid> {
+                servers.iter().filter(|s| chain::chain_problem(s, servers, max).is_some()).map(|s| s.id).collect()
+            };
+            let max = d.settings.max_chain;
+            let before = broken(&d.servers, max);
+            let mut next = d.servers.clone();
+            if let Some(s) = next.iter_mut().find(|s| s.id == id) {
+                s.via = via;
+            }
+            if let Some(why) = next.iter().find(|s| s.id == id).and_then(|s| chain::chain_problem(s, &next, max)) {
+                return Err(ClientError::Input(why));
+            }
+            if let Some(other) = broken(&next, max).into_iter().find(|b| !before.contains(b)) {
+                let name = next.iter().find(|s| s.id == other).map_or("", |s| s.name.as_str());
+                return Err(ClientError::Input(format!("цепочка сервера «{name}» стала бы длиннее допустимой или замкнулась")));
+            }
+            let s = d.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| ClientError::NotFound("сервер".into()))?;
+            s.via = via;
+            Ok(s.clone())
         })?
     }
 
@@ -811,6 +884,7 @@ impl Client {
         self.controller
             .connect_desktop(&servers, &settings, &self.geo())
             .await
+            .map_err(|e| explain_chain(e, &servers))
     }
 
     /// The rule databases for engine configs.
@@ -826,7 +900,7 @@ impl Client {
         }
         let servers = self.connect_servers()?;
         let settings = self.settings();
-        self.controller.reload(&servers, &settings, &self.geo()).await
+        self.controller.reload(&servers, &settings, &self.geo()).await.map_err(|e| explain_chain(e, &servers))
     }
 
     /// Downloads the rule databases.
@@ -919,6 +993,56 @@ pub fn short_label(name: &str) -> String {
     let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let rest = name.trim_start_matches(|c: char| !c.is_alphanumeric());
     if rest.is_empty() { words(name) } else { words(rest) }
+}
+
+/// Servers of share `links`; `via` (a JSON import's chains, may be empty) points them
+/// at each other by their new ids. A server whose `via` cannot be imported gets the
+/// nil id: its chain is broken, and it is refused instead of reached directly.
+/// Lines that are no servers are reported in `errors`.
+fn servers_from_links(
+    links: &[String],
+    via: &[Option<crate::jsonsub::ViaRef>],
+    errors: &mut Vec<String>,
+) -> Vec<Server> {
+    use crate::jsonsub::ViaRef;
+    let mut parsed: Vec<Option<Server>> = Vec::with_capacity(links.len());
+    for l in links {
+        match parse_server(l) {
+            Ok(s) => parsed.push(Some(s)),
+            Err(e) => {
+                errors.push(e.to_string());
+                parsed.push(None);
+            }
+        }
+    }
+    let ids: Vec<Option<Uuid>> = parsed.iter().map(|s| s.as_ref().map(|s| s.id)).collect();
+    for (i, s) in parsed.iter_mut().enumerate() {
+        let (Some(s), Some(Some(r))) = (s, via.get(i)) else { continue };
+        s.via = Some(match r {
+            ViaRef::Link(j) => ids.get(*j).copied().flatten().unwrap_or_else(Uuid::nil),
+            ViaRef::Missing => Uuid::nil(),
+        });
+    }
+    parsed.into_iter().flatten().collect()
+}
+
+/// `server` with the servers it is reached through filled in (`Server::hops`); a
+/// chain that cannot be built refuses the server.
+fn with_hops(mut server: Server, d: &AppData) -> Result<Server> {
+    server.hops = chain::chain_hops(&server, &d.servers, d.settings.max_chain).map_err(ClientError::Unsupported)?;
+    Ok(server)
+}
+
+/// A connection error caused by a server in a chain says which one:
+/// `первый сервер (имя) недоступен: …`.
+fn explain_chain(e: ClientError, servers: &[Server]) -> ClientError {
+    let text = e.to_string();
+    for s in servers {
+        if let Some((head, reason)) = chain::explain_hop(&text, &s.hops) {
+            return ClientError::State(format!("{head}: {reason}"));
+        }
+    }
+    e
 }
 
 /// TLS fingerprints the client offers (`fp` as in Xray).

@@ -1,12 +1,15 @@
 //! Builds the engine config (SPEC §5) for a server, the settings and the platform.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 
 use ipnet::IpNet;
 use serde_json::{Value, json};
+use uuid::Uuid;
 use unbihex_engine::Config;
 use unbihex_engine::config::DnsUpstream;
 
+use crate::chain::hop_tag;
 use crate::error::{ClientError, Result};
 use crate::geo::Geo;
 use crate::links::outbound_json_with;
@@ -285,15 +288,20 @@ pub fn auto_group<'a>(servers: &'a [Server], settings: &Settings) -> &'a [Server
 }
 
 /// The `proxy` outbound: one server, or a balancer over the group (SPEC §11.16).
+/// A member reached through other servers brings their outbounds (`via-<id>`,
+/// one per server however many members use it) and a `detour` to them
+/// (SPEC §11.19). Those are not balancer members.
 fn proxy_outbounds(servers: &[Server], settings: &Settings) -> Result<Vec<Value>> {
     let group = auto_group(servers, settings);
-    match group {
-        [] => Err(ClientError::State("выберите сервер".into())),
-        [one] => Ok(vec![proxy_outbound(one, settings)?]),
+    let mut hops = Vec::new();
+    let mut seen = HashSet::new();
+    let mut out = match group {
+        [] => return Err(ClientError::State("выберите сервер".into())),
+        [one] => vec![proxy_outbound(one, settings, &mut hops, &mut seen)?],
         _ => {
             let mut out = Vec::with_capacity(group.len() + 1);
             for (n, s) in group.iter().enumerate() {
-                let mut ob = proxy_outbound(s, settings)?;
+                let mut ob = proxy_outbound(s, settings, &mut hops, &mut seen)?;
                 ob["tag"] = json!(member_tag(n));
                 out.push(ob);
             }
@@ -309,13 +317,54 @@ fn proxy_outbounds(servers: &[Server], settings: &Settings) -> Result<Vec<Value>
                 "strategy": strategy,
                 "latency_threshold_ms": settings.auto_threshold_ms,
             }));
-            Ok(out)
+            out
         }
-    }
+    };
+    out.extend(hops);
+    Ok(out)
 }
 
-fn proxy_outbound(server: &Server, settings: &Settings) -> Result<Value> {
+/// The outbound of one server. With `via`, `server.hops` must hold the chain
+/// (`chain::chain_hops`): their outbounds go to `hops` (once per id, `seen`) and
+/// `detour` points at the nearest one. A `via` without its chain is refused:
+/// the server must never be reached directly instead.
+fn proxy_outbound(
+    server: &Server,
+    settings: &Settings,
+    hops: &mut Vec<Value>,
+    seen: &mut HashSet<Uuid>,
+) -> Result<Value> {
+    if server.via.is_some() && server.hops.is_empty() {
+        return Err(ClientError::Unsupported("цепочка не раскрыта".into()));
+    }
     let mut ob = outbound_json_with(server, settings.mux, &settings.tls_fingerprint)?;
+    // Only the entry server (the one that opens a socket) is fragmented; a chained
+    // one rides inside another connection, where the engine ignores it anyway.
+    if server.hops.is_empty() {
+        fragment(server, settings, &mut ob);
+    }
+    for (i, hop) in server.hops.iter().enumerate() {
+        let tag = hop_tag(hop.id);
+        let detour = server.hops.get(i + 1).map(|next| hop_tag(next.id));
+        if i == 0 {
+            ob["detour"] = json!(tag);
+        }
+        if !seen.insert(hop.id) {
+            continue;
+        }
+        let mut h = outbound_json_with(hop, settings.mux, &settings.tls_fingerprint)?;
+        h["tag"] = json!(tag);
+        match detour {
+            Some(d) => h["detour"] = json!(d),
+            None => fragment(hop, settings, &mut h),
+        }
+        hops.push(h);
+    }
+    Ok(ob)
+}
+
+/// ClientHello fragmentation when enabled and the server has TLS or REALITY.
+fn fragment(server: &Server, settings: &Settings, ob: &mut Value) {
     let tls_like = server.transport.contains("tls") || server.transport.contains("reality");
     // The engine keeps a link's own fragmentation (`fm`) over this one.
     let fragmentable = matches!(server.protocol.as_str(), "vless" | "vmess" | "trojan" | "trusttunnel");
@@ -325,7 +374,16 @@ fn proxy_outbound(server: &Server, settings: &Settings) -> Result<Value> {
     {
         ob["fragment"] = f;
     }
-    Ok(ob)
+}
+
+/// The outbounds of a delay test through `server`: its chain's outbounds, then
+/// the server itself tagged `proxy` (last).
+pub(crate) fn test_outbounds(server: &Server) -> Result<Vec<Value>> {
+    let mut hops = Vec::new();
+    let settings = Settings { mux: true, ..Settings::default() };
+    let b = proxy_outbound(server, &settings, &mut hops, &mut HashSet::new())?;
+    hops.push(b);
+    Ok(hops)
 }
 
 /// The TUN MTU for a target. Mobile: the same value goes to `VpnService` and to

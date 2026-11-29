@@ -4,6 +4,7 @@
 //! Packet Tunnel extension.
 
 pub mod adblock;
+pub mod chain;
 pub mod client;
 pub mod controller;
 pub mod devlog;

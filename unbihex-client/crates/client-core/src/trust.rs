@@ -55,13 +55,16 @@ fn pinnable_tls(server: &Server) -> Option<(TlsConfig, String)> {
 
 /// The server's certificate can be trusted by the user: TLS without REALITY, no
 /// `allowInsecure`, no `pcs`/`pin` in the link, and no pin yet.
+///
+/// Not a server behind a chain (`via`): its certificate cannot be read the way a
+/// connection reaches it, and a direct probe would bypass the chain (see [`probe`]).
 pub fn is_trust_candidate(server: &Server) -> bool {
-    server.trusted_sha256.is_none() && pinnable_tls(server).is_some()
+    server.trusted_sha256.is_none() && server.via.is_none() && pinnable_tls(server).is_some()
 }
 
 /// A server that may carry a pin (a candidate or one already pinned).
 pub fn can_hold_pin(server: &Server) -> bool {
-    pinnable_tls(server).is_some()
+    pinnable_tls(server).is_some() && (server.via.is_none() || server.trusted_sha256.is_some())
 }
 
 /// What to put in the probe's ClientHello for `server`; `fp` overrides the link's
@@ -104,6 +107,14 @@ pub fn normalize_hash(s: &str) -> Result<String> {
 /// Opens a TCP connection to the server the way a ping does, handshakes TLS and
 /// returns the hex SHA-256 of its leaf certificate. Saves nothing.
 pub async fn probe(server: &Server, fp: Option<&str>, env: &PingEnv) -> Result<String> {
+    // Fail closed: the probe opens its own socket to the server, which for a server
+    // behind a chain is a direct connection around the chain (a leak, and the wrong
+    // certificate path). Reading it through the chain is not supported.
+    if server.via.is_some() {
+        return Err(ClientError::Input(
+            "сертификат сервера за цепочкой нельзя прочитать напрямую: уберите «Через сервер» или укажите отпечаток вручную".into(),
+        ));
+    }
     let target = probe_target(server, fp).ok_or_else(|| {
         ClientError::Input("для этого сервера нельзя доверять сертификату".into())
     })?;

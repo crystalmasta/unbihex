@@ -534,7 +534,49 @@ const XRAY_PROXIES: &[&str] = &[
     "hysteria2",
 ];
 
-fn xray_config(cfg: &Value, out: &mut Vec<String>) {
+/// What an imported server is reached through (an Xray `dialerProxy` or
+/// `proxySettings.tag`, a sing-box `detour`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViaRef {
+    /// Another server of the same import: its index in [`JsonImport::links`].
+    Link(usize),
+    /// A server that is not imported (an unknown tag, an outbound that is no server,
+    /// one the client cannot read). The server must be refused, not reached directly.
+    Missing,
+}
+
+/// Share links from a JSON config, and the chains between them.
+#[derive(Clone, Debug, Default)]
+pub struct JsonImport {
+    /// Share links, in order.
+    pub links: Vec<String>,
+    /// For each link: the server it goes through, if any.
+    pub via: Vec<Option<ViaRef>>,
+}
+
+/// The outbound `ob` dials through, by tag: `sockopt.dialerProxy` or the older
+/// `proxySettings.tag`.
+fn dialer_tag(ob: &Value) -> &str {
+    let tag = |p: &str| ob.pointer(p).and_then(Value::as_str).filter(|t| !t.is_empty());
+    tag("/streamSettings/sockopt/dialerProxy").or_else(|| tag("/proxySettings/tag")).unwrap_or("")
+}
+
+/// Where the Xray outbound `ob` dials through: `Ok(None)` for nothing or a
+/// `freedom`/`blackhole` (fragmentation is handled by [`with_dialer_fragment`]),
+/// `Ok(Some(proxy))` for another server, `Err(())` for a tag that is none.
+fn dialer_target<'a>(ob: &Value, outbounds: &'a [Value]) -> Result<Option<&'a Value>, ()> {
+    let tag = dialer_tag(ob);
+    if tag.is_empty() {
+        return Ok(None);
+    }
+    match outbounds.iter().find(|o| str_of(o, "tag") == tag) {
+        Some(o) if XRAY_PROXIES.contains(&str_of(o, "protocol")) => Ok(Some(o)),
+        Some(o) if matches!(str_of(o, "protocol"), "freedom" | "blackhole") => Ok(None),
+        _ => Err(()),
+    }
+}
+
+fn xray_config(cfg: &Value, out: &mut JsonImport) {
     let remarks = str_of(cfg, "remarks");
     let Some(outbounds) = cfg.get("outbounds").and_then(Value::as_array) else {
         return;
@@ -569,8 +611,25 @@ fn xray_config(cfg: &Value, out: &mut Vec<String>) {
             None => proxies,
         }
     };
-    let many = main.len() > 1;
-    for ob in main {
+    // The servers a chosen one goes through are imported too, so `via` has a server
+    // to point at (a second pass sets it once every link has its index).
+    let mut order = main;
+    let mut targets: Vec<Result<Option<usize>, ()>> = Vec::new();
+    let mut i = 0;
+    while i < order.len() {
+        targets.push(dialer_target(order[i], outbounds).map(|t| {
+            t.map(|t| {
+                order.iter().position(|o| std::ptr::eq(*o, t)).unwrap_or_else(|| {
+                    order.push(t);
+                    order.len() - 1
+                })
+            })
+        }));
+        i += 1;
+    }
+    let many = order.len() > 1;
+    let mut index: Vec<Option<usize>> = Vec::with_capacity(order.len());
+    for ob in &order {
         let tag = str_of(ob, "tag");
         let name = match (remarks.is_empty(), many) {
             (false, false) => remarks.to_string(),
@@ -579,10 +638,25 @@ fn xray_config(cfg: &Value, out: &mut Vec<String>) {
             _ => str_of(ob, "protocol").to_string(),
         };
         let ob = with_dialer_fragment(ob, outbounds);
-        if let Some(l) = xray_outbound(&ob, &name) {
-            out.push(l);
+        match xray_outbound(&ob, &name) {
+            Some(l) => {
+                index.push(Some(out.links.len()));
+                out.links.push(l);
+            }
+            None => index.push(None),
         }
     }
+    for (k, target) in targets.into_iter().enumerate() {
+        if index[k].is_none() {
+            continue;
+        }
+        out.via.push(match target {
+            Ok(None) => None,
+            Ok(Some(j)) => Some(index[j].map_or(ViaRef::Missing, ViaRef::Link)),
+            Err(()) => Some(ViaRef::Missing),
+        });
+    }
+    debug_assert_eq!(out.via.len(), out.links.len());
 }
 
 /// Fragmentation set up the old way: `sockopt.dialerProxy` names a `freedom` outbound
@@ -822,12 +896,20 @@ fn sing_box_outbound(ob: &Value) -> Option<String> {
 
 /// Share links from a JSON subscription; `None` when the JSON is not a known format.
 pub fn links_from_json(body: &str) -> Option<Vec<String>> {
+    import_from_json(body).map(|i| i.links)
+}
+
+/// [`links_from_json`] with the chains: a server whose Xray `dialerProxy` (or
+/// `proxySettings.tag`, sing-box `detour`) names another proxy outbound is reached
+/// through that one, which is imported as a server too.
+pub fn import_from_json(body: &str) -> Option<JsonImport> {
     let v: Value = serde_json::from_str(body).ok()?;
     // A TrustTunnel endpoint's subscription: one server, not an Xray/sing-box config.
     if v.get("hostname").is_some() && v.get("username").is_some() && v.get("outbounds").is_none() {
-        return unbihex_engine::link::tt_link_from_json(&v).ok().map(|l| vec![l]);
+        let link = unbihex_engine::link::tt_link_from_json(&v).ok()?;
+        return Some(JsonImport { links: vec![link], via: vec![None] });
     }
-    let mut out = Vec::new();
+    let mut out = JsonImport::default();
     match &v {
         Value::Array(configs) => {
             for c in configs {
@@ -839,12 +921,39 @@ pub fn links_from_json(body: &str) -> Option<Vec<String>> {
             if outbounds.iter().any(|o| o.get("protocol").is_some()) {
                 xray_config(&v, &mut out);
             } else {
-                out.extend(outbounds.iter().filter_map(sing_box_outbound));
+                sing_box_config(outbounds, &mut out);
             }
         }
         _ => return None,
     }
     Some(out)
+}
+
+/// sing-box outbounds: `detour` names the outbound to dial through. A `direct`
+/// one means nothing; any other that is not an imported server refuses the server.
+fn sing_box_config(outbounds: &[Value], out: &mut JsonImport) {
+    let base = out.links.len();
+    let mut tags: Vec<(&str, usize)> = Vec::new();
+    let mut chosen: Vec<&Value> = Vec::new();
+    for ob in outbounds {
+        if let Some(l) = sing_box_outbound(ob) {
+            tags.push((str_of(ob, "tag"), base + chosen.len()));
+            chosen.push(ob);
+            out.links.push(l);
+        }
+    }
+    for ob in chosen {
+        let detour = str_of(ob, "detour");
+        out.via.push(if detour.is_empty() {
+            None
+        } else if let Some((_, i)) = tags.iter().find(|(t, _)| *t == detour) {
+            Some(ViaRef::Link(*i))
+        } else if outbounds.iter().any(|o| str_of(o, "tag") == detour && str_of(o, "type") == "direct") {
+            None
+        } else {
+            Some(ViaRef::Missing)
+        });
+    }
 }
 
 #[cfg(test)]

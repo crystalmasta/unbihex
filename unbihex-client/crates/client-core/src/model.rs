@@ -1,5 +1,7 @@
 //! Data the client keeps between runs: subscriptions, servers and settings.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -129,6 +131,26 @@ pub struct Server {
     /// subscription updates while the id, host and port stay; never set silently.
     #[serde(default)]
     pub trusted_sha256: Option<String>,
+    /// Id of the server this one is reached through (a chain, SPEC §11.19): the
+    /// connection to this server runs inside a connection to that one. A user
+    /// value like [`Server::fingerprint`], kept across subscription updates; an
+    /// imported Xray `dialerProxy` sets it. The target may have its own `via`.
+    /// A dangling, cyclic or too long `via` never means "direct": the server is
+    /// refused (see [`crate::chain`]).
+    #[serde(default)]
+    pub via: Option<Uuid>,
+    /// Runtime only: the servers the connection goes through first, the nearest
+    /// to this server first and the entry server last (empty without `via`).
+    /// Filled by `Client::connect_servers` and `Client::ping`; never saved.
+    #[serde(skip)]
+    pub hops: Vec<Server>,
+    /// For the interface: the name of the `via` server. Computed in `Client::snapshot`.
+    #[serde(skip_deserializing)]
+    pub via_name: Option<String>,
+    /// For the interface: `via` is not usable (the reason is in `unsupported`).
+    /// Computed in `Client::snapshot`, never read back.
+    #[serde(skip_deserializing)]
+    pub chain_error: bool,
     /// For the interface: the user may trust this server's certificate (TLS without
     /// REALITY, `allowInsecure`, `pcs` or a pin). Computed in `Client::snapshot`, never read back.
     #[serde(skip_deserializing)]
@@ -417,6 +439,9 @@ pub struct Settings {
     pub report_dir: String,
     /// Developer mode: how many connection reports to keep (1–100).
     pub report_keep: u32,
+    /// Most servers one connection may pass through: 1 (chains off, `via` is
+    /// refused), 2 (default) or 3.
+    pub max_chain: u8,
 }
 
 /// Operator whitelists (only allowed sites and IPs reachable): how the client
@@ -556,6 +581,7 @@ impl Default for Settings {
             dev_mode: false,
             report_dir: String::new(),
             report_keep: crate::devlog::DEFAULT_KEEP,
+            max_chain: crate::chain::DEFAULT_MAX_CHAIN,
         }
     }
 }
@@ -706,9 +732,19 @@ impl AppData {
                 prev[i] = Some(j);
             }
         }
+        // A fresh server's `via` (from an imported `dialerProxy`) names another fresh
+        // server by its new id; the ids the matched ones keep take its place.
+        let renamed: HashMap<Uuid, Uuid> = fresh
+            .iter()
+            .zip(&prev)
+            .filter_map(|(f, p)| Some((f.id, old[(*p)?].id)))
+            .collect();
         for (mut s, p) in fresh.into_iter().zip(prev) {
+            s.via = s.via.map(|v| renamed.get(&v).copied().unwrap_or(v));
             if let Some(j) = p {
                 let o = &old[j];
+                // The user's own choice stays unless the import says otherwise.
+                s.via = s.via.or(o.via);
                 s.id = o.id;
                 s.ping_ms = o.ping_ms;
                 s.ping_error = o.ping_error.clone();
