@@ -411,11 +411,14 @@ impl Dispatcher {
    `host` — имя из цели, fake-IP или сниффинга), `close` (то же плюс `start`/`end`/`ms`, `rule` — `#N условия` из
    конфига, `#N-#M` для слитых правил, `final` без совпадения, `(ip …)` при повторном выборе по адресу; `outbound`,
    `route` = `direct`/`proxy`/`block`, `member` балансировщика, `up`/`down` в байтах, `reason` = `closed`, `idle`,
-   `timeout`, `refused`, `reset`, `handshake`, `dns`, `blocked`, `forbidden`, `limit`, `remote`, `error` и текст
+   `timeout`, `refused`, `reset`, `handshake`, `dns`, `blocked`, `forbidden`, `limit`, `remote`, `cancelled`, `error` и текст
    `error`), `dns` (запросы DNS-сервера TUN и резолвинг direct-сессий: имя, тип, `resolver` — `fake-ip`, `local`,
    `home DNS …`, `<сервер> via <outbound>`…, `rcode`, ответ, время), `switch` (балансировщик §11.16 сменил участника:
    `from`, `to`, `reason` — `from_down` или `faster` с задержками; замечается на первом соединении после смены) и
-   `note` (строка приложения: `Events::note(category, text)`).
+   `note` (строка приложения: `Events::note(category, text)`). На каждый `open` приходится ровно один `close`: отказ до
+   маршрута (`limit`, `dns`, `blocked`…) тоже пишет `open` перед `close`, а сессия, прерванная остановкой движка
+   (задача сброшена), закрывается с `reason` = `cancelled`; клиент закрывает оставшиеся открытыми записи
+   с `engine stopped`.
 
 ---
 

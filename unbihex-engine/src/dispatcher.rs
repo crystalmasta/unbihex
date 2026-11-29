@@ -109,22 +109,84 @@ struct RouteNote {
 }
 
 /// One connection being journaled (only while someone subscribes to events).
+///
+/// Every connection gets exactly one `open` and one `close`: if the task is dropped
+/// before it reports its end (engine shutdown, an aborted task), `Drop` closes it
+/// with the reason `cancelled`.
 struct Trace {
+    events: Arc<Events>,
     conn: u64,
     start_ms: u64,
     started: std::time::Instant,
+    net: &'static str,
+    inbound: String,
+    src: Option<std::net::SocketAddr>,
+    host: Option<String>,
     /// The destination as the application asked for it.
     dst: String,
+    opened: bool,
+    closed: bool,
 }
 
 impl Trace {
-    fn new(events: &Events, sess: &Session) -> Option<Trace> {
+    fn new(events: &Arc<Events>, sess: &Session) -> Option<Trace> {
         events.enabled().then(|| Trace {
+            events: events.clone(),
             conn: events.next_conn(),
             start_ms: events::now_ms(),
             started: std::time::Instant::now(),
+            net: net_name(sess.network),
+            inbound: sess.inbound_tag.clone(),
+            src: sess.source,
+            host: sess.domain().map(str::to_owned),
             dst: sess.target.to_string(),
+            opened: false,
+            closed: false,
         })
+    }
+
+    /// Emits `open` once, with the name known so far.
+    fn emit_open(&mut self) {
+        if !std::mem::replace(&mut self.opened, true) {
+            self.events.emit(Event::Open(ConnOpen {
+                conn: self.conn,
+                ts: self.start_ms,
+                net: self.net,
+                inbound: self.inbound.clone(),
+                src: self.src,
+                dst: self.dst.clone(),
+                host: self.host.clone(),
+            }));
+        }
+    }
+}
+
+impl Drop for Trace {
+    fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.emit_open();
+        self.events.emit(Event::Close(ConnClose {
+            conn: self.conn,
+            start: self.start_ms,
+            end: events::now_ms(),
+            net: self.net,
+            inbound: std::mem::take(&mut self.inbound),
+            src: self.src,
+            dst: std::mem::take(&mut self.dst),
+            host: self.host.take(),
+            rule: None,
+            outbound: None,
+            route: "",
+            member: None,
+            up: 0,
+            down: 0,
+            ms: events::ms(self.started.elapsed()),
+            reason: "cancelled",
+            error: None,
+        }));
     }
 }
 
@@ -232,17 +294,10 @@ impl Dispatcher {
     }
 
     /// Journals the start of a connection (with its name, once known).
-    fn trace_open(&self, t: &Option<Trace>, sess: &Session) {
+    fn trace_open(&self, t: &mut Option<Trace>, sess: &Session) {
         if let Some(t) = t {
-            self.events.emit(Event::Open(ConnOpen {
-                conn: t.conn,
-                ts: t.start_ms,
-                net: net_name(sess.network),
-                inbound: sess.inbound_tag.clone(),
-                src: sess.source,
-                dst: t.dst.clone(),
-                host: sess.domain().map(str::to_owned),
-            }));
+            t.host = sess.domain().map(str::to_owned);
+            t.emit_open();
         }
     }
 
@@ -256,7 +311,11 @@ impl Dispatcher {
         reason: &'static str,
         error: Option<String>,
     ) {
-        let Some(t) = t else { return };
+        let Some(mut t) = t else { return };
+        // A close always follows its open, also for a connection refused before it.
+        t.host = sess.domain().map(str::to_owned);
+        t.emit_open();
+        t.closed = true;
         let ob = note.outbound.as_ref();
         let route = match ob {
             _ if reason == "blocked" => "block",
@@ -270,11 +329,11 @@ impl Dispatcher {
             conn: t.conn,
             start: t.start_ms,
             end: events::now_ms(),
-            net: net_name(sess.network),
-            inbound: sess.inbound_tag.clone(),
-            src: sess.source,
-            dst: t.dst,
-            host: sess.domain().map(str::to_owned),
+            net: t.net,
+            inbound: std::mem::take(&mut t.inbound),
+            src: t.src,
+            dst: std::mem::take(&mut t.dst),
+            host: t.host.take(),
             rule: note.rule.clone(),
             outbound: ob.map(|o| o.tag().to_string()),
             route,
@@ -509,7 +568,7 @@ impl Dispatcher {
     }
 
     async fn dispatch_tcp_with(&self, mut sess: Session, mut inbound: BoxStream, sniff: bool) {
-        let trace = Trace::new(&self.events, &sess);
+        let mut trace = Trace::new(&self.events, &sess);
         let mut note = RouteNote::default();
         let Some(_permit) = self.acquire() else {
             tracing::debug!("{} tcp {}: connection limit reached", sess.inbound_tag, sess.target);
@@ -526,7 +585,7 @@ impl Dispatcher {
             inbound = stream;
             sess.sniffed = name;
         }
-        self.trace_open(&trace, &sess);
+        self.trace_open(&mut trace, &sess);
         let connect = async {
             let route = self.route_noted(&sess, &mut note).await?;
             let remote = match &route.ips {
@@ -661,7 +720,7 @@ impl Dispatcher {
         mut inbound: Box<dyn PacketStream>,
         sniff: bool,
     ) {
-        let trace = Trace::new(&self.events, &sess);
+        let mut trace = Trace::new(&self.events, &sess);
         let mut note = RouteNote::default();
         let Some(_permit) = self.acquire() else {
             tracing::debug!("{} udp {}: connection limit reached", sess.inbound_tag, sess.target);
@@ -676,7 +735,7 @@ impl Dispatcher {
         if sniff {
             inbound = sniff_udp(&mut sess, inbound).await;
         }
-        self.trace_open(&trace, &sess);
+        self.trace_open(&mut trace, &sess);
         let mut bytes = (0u64, 0u64);
         let mut attempt = 0;
         // Set when a retry must send the datagram the failed attempt ate.
@@ -899,6 +958,141 @@ mod tests {
         assert_eq!((b.route, b.reason), ("block", "blocked"));
         assert_eq!(b.rule.as_deref(), Some("#1 domain_suffix:blocked.example"));
         assert_eq!(b.host.as_deref(), Some("www.blocked.example"));
+    }
+
+    /// Every `open` gets exactly one `close`: also for a refusal before routing
+    /// (limit, block), for an idle relay, and for a task dropped mid-relay
+    /// (engine shutdown), which closes as `cancelled`.
+    #[tokio::test]
+    async fn every_open_gets_exactly_one_close() {
+        use std::collections::HashMap;
+        use tokio::io::AsyncWriteExt;
+        let cfg = crate::config::Config::from_json(
+            r#"{"outbounds":[{"type":"direct","tag":"direct"},{"type":"block","tag":"block"}],
+               "route":{"rules":[{"domain_suffix":["blocked.example"],"outbound":"block"}]},
+               "limits":{"max_connections":2,"tcp_idle_secs":1}}"#,
+        )
+        .unwrap();
+        let resolver = Arc::new(Resolver::System);
+        let ctx = crate::outbound::OutboundContext {
+            sockets: Arc::default(),
+            resolver: resolver.clone(),
+            server_resolver: resolver,
+            fakeip: None,
+        };
+        let mut outbounds = Vec::new();
+        for o in &cfg.outbounds {
+            outbounds.push(crate::outbound::build_outbound(o, &ctx).await.unwrap());
+        }
+        let d = Arc::new(Dispatcher::new(
+            Router::new(&cfg).unwrap(),
+            outbounds,
+            cfg.limits.clone(),
+            None,
+            Arc::default(),
+        ));
+        // A server that accepts and stays silent.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = server.accept().await {
+                held.push(s);
+            }
+        });
+        let mut rx = d.events().subscribe(64);
+        let mut keep = Vec::new();
+        // Two long relays fill the limit; the third is refused.
+        let mut tasks = Vec::new();
+        for i in 0..2 {
+            let (app, inbound) = tokio::io::duplex(64);
+            keep.push(app);
+            let (d, s) = (d.clone(), sess(&format!("127.0.0.1:4100{i}"), &addr.to_string(), "socks"));
+            tasks.push(tokio::spawn(async move { d.dispatch_tcp(s, Box::new(inbound)).await }));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (_app, inbound) = tokio::io::duplex(64);
+        d.dispatch_tcp(sess("127.0.0.1:41002", &addr.to_string(), "socks"), Box::new(inbound)).await;
+        // A task dropped mid-relay (shutdown) closes as `cancelled`.
+        tasks[0].abort();
+        // The other one goes idle after `tcp_idle_secs`.
+        let _ = tasks.pop().unwrap().await;
+        let _ = tasks.pop().unwrap().await;
+        // Blocked before any connection.
+        let (mut app, inbound) = tokio::io::duplex(64);
+        let _ = app.shutdown().await;
+        d.dispatch_tcp(sess("127.0.0.1:41003", "www.blocked.example:443", "socks"), Box::new(inbound)).await;
+        d.events().unsubscribe();
+        let mut seen: HashMap<u64, (u32, u32, Option<&'static str>)> = HashMap::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                Event::Open(o) => seen.entry(o.conn).or_default().0 += 1,
+                Event::Close(c) => {
+                    let e = seen.entry(c.conn).or_default();
+                    e.1 += 1;
+                    e.2 = Some(c.reason);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen.values().all(|(o, c, _)| (*o, *c) == (1, 1)), "{seen:?}");
+        let mut reasons: Vec<_> = seen.values().filter_map(|v| v.2).collect();
+        reasons.sort_unstable();
+        assert_eq!(reasons, ["blocked", "cancelled", "idle", "limit"], "{seen:?}");
+    }
+
+    /// A UDP flow that goes quiet closes as `idle` after `udp_idle_secs`, with one
+    /// `open` and one `close` (the NTP-for-hours flows of the journal).
+    #[tokio::test]
+    async fn udp_flow_closes_when_idle() {
+        struct OneShot(std::sync::atomic::AtomicBool);
+        #[async_trait::async_trait]
+        impl PacketStream for OneShot {
+            async fn send(&self, _: &[u8]) -> Result<()> {
+                Ok(())
+            }
+            async fn recv(&self, buf: &mut [u8]) -> Result<usize> {
+                if self.0.swap(true, Ordering::Relaxed) {
+                    std::future::pending::<()>().await;
+                }
+                buf[..4].copy_from_slice(b"ntp?");
+                Ok(4)
+            }
+        }
+        let cfg = crate::config::Config::from_json(
+            r#"{"outbounds":[{"type":"direct","tag":"direct"}],"limits":{"udp_idle_secs":1}}"#,
+        )
+        .unwrap();
+        let resolver = Arc::new(Resolver::System);
+        let ctx = crate::outbound::OutboundContext {
+            sockets: Arc::default(),
+            resolver: resolver.clone(),
+            server_resolver: resolver,
+            fakeip: None,
+        };
+        let direct = crate::outbound::build_outbound(&cfg.outbounds[0], &ctx).await.unwrap();
+        let d = Dispatcher::new(Router::new(&cfg).unwrap(), vec![direct], cfg.limits.clone(), None, Arc::default());
+        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = peer.local_addr().unwrap();
+        let mut rx = d.events().subscribe(16);
+        let mut s = sess("127.0.0.1:40123", &target.to_string(), "tun");
+        s.network = Network::Udp;
+        let started = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), d.dispatch_udp(s, Box::new(OneShot(Default::default()))))
+            .await
+            .expect("an idle flow must end");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        d.events().unsubscribe();
+        let (mut opens, mut closes) = (0, Vec::new());
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                Event::Open(_) => opens += 1,
+                Event::Close(c) => closes.push(c.reason),
+                _ => {}
+            }
+        }
+        assert_eq!((opens, closes), (1, vec!["idle"]));
     }
 
     fn sess(source: &str, target: &str, inbound: &str) -> Session {

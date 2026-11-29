@@ -419,11 +419,14 @@ impl Dispatcher {
    the target, the fake IP or sniffing), `close` (the same plus `start`/`end`/`ms`, `rule` — `#N conditions` from the
    config, `#N-#M` for merged rules, `final` with no match, `(ip …)` when re-picked by address; `outbound`, `route` =
    `direct`/`proxy`/`block`, the balancer `member`, `up`/`down` bytes, `reason` = `closed`, `idle`, `timeout`,
-   `refused`, `reset`, `handshake`, `dns`, `blocked`, `forbidden`, `limit`, `remote`, `error`, and the `error` text),
+   `refused`, `reset`, `handshake`, `dns`, `blocked`, `forbidden`, `limit`, `remote`, `cancelled`, `error`, and the `error` text),
    `dns` (queries of the TUN DNS server and name resolution of direct sessions: name, type, `resolver` — `fake-ip`,
    `local`, `home DNS …`, `<server> via <outbound>`…, `rcode`, answer, time), `switch` (a balancer, §11.16, changed
    members: `from`, `to`, `reason` — `from_down` or `faster` with the delays; noticed on the first connection after the
-   change) and `note` (a line from the app: `Events::note(category, text)`).
+   change) and `note` (a line from the app: `Events::note(category, text)`). Every `open` gets exactly one `close`: a
+   refusal before routing (`limit`, `dns`, `blocked`…) writes its `open` before the `close`, and a session cut short by
+   engine shutdown (its task dropped) closes with `reason` = `cancelled`; the client closes records still open
+   with `engine stopped`.
 
 ---
 

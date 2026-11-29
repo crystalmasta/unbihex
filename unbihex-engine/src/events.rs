@@ -104,7 +104,7 @@ pub struct ConnClose {
     /// Duration, ms.
     pub ms: u64,
     /// `closed`, `idle`, `timeout`, `refused`, `reset`, `handshake`, `dns`, `blocked`,
-    /// `forbidden`, `limit`, `remote` or `error`.
+    /// `forbidden`, `limit`, `remote`, `cancelled` or `error`.
     pub reason: &'static str,
     /// The error text, when it failed.
     #[serde(skip_serializing_if = "Option::is_none")]
