@@ -1,23 +1,43 @@
-// Chains as a whole: remove one, change the allowed length.
-import { reported, setServerVia } from "../../shared/api/index.js";
+// Chains as a whole: create and remove (through `set_server_via`).
+import { setServerVia } from "../../shared/api/index.js";
 import { refresh, store } from "../../shared/model/index.js";
 import { toast } from "../../shared/ui/index.js";
 import { applySettings } from "../../entities/settings/index.js";
+import { createChain } from "./chains.js";
 
-// The server connects directly again; the servers stay.
-export async function removeChain(id) {
+const msg = (e) => (e instanceof Error ? e.message : String(e));
+
+// Returns true when the chain was made; errors go to a toast.
+export async function makeChain(sel) {
+  const api = {
+    servers: () => store.S.data.servers,
+    maxChain: () => store.S.data.settings.max_chain || 2,
+    // applySettings reports a refusal itself and does not throw: check the result.
+    setMaxChain: async (n) => {
+      await applySettings({ ...store.S.data.settings, max_chain: n }, `Длина цепочек увеличена до ${n}`);
+      if (store.S.data.settings.max_chain < n) throw new Error("Не удалось разрешить цепочку такой длины");
+    },
+    setVia: (id, via) => setServerVia(id, via),
+  };
   try {
-    await reported(setServerVia(id, null));
-    toast("Цепочка удалена", "ok");
-  } catch {
-    // reported() already showed the error
+    await createChain(api, sel);
+    toast("Цепочка создана", "ok");
+    return true;
+  } catch (e) {
+    toast(msg(e), "error");
+    return false;
+  } finally {
+    await refresh();
   }
-  await refresh();
 }
 
-// `max_chain`: 1 (chains off), 2 or 3 servers; saved like the Save button of the settings.
-export async function setMaxChain(n) {
-  const cur = store.S.data.settings;
-  if (cur.max_chain === n) return;
-  await applySettings({ ...cur, max_chain: n }, "Длина цепочки сохранена");
+// The servers connect directly again; the servers stay. `ids`: middle and last.
+export async function removeChain(ids) {
+  try {
+    for (const id of ids.filter(Boolean)) await setServerVia(id, null);
+    toast("Цепочка удалена", "ok");
+  } catch (e) {
+    toast(msg(e), "error");
+  }
+  await refresh();
 }

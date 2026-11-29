@@ -1,5 +1,6 @@
 // Screens: the nav buttons (data-view) and links to a screen (data-goto).
 import { $, $$, onDataClick } from "../shared/lib/index.js";
+import { render } from "../shared/model/index.js";
 import { loadLogs } from "../pages/logs/index.js";
 import { fillSettings, settingsDirty } from "../pages/settings/index.js";
 
@@ -14,6 +15,7 @@ export function switchView(name) {
   // Unsaved edits wait for the user when they come back.
   if (name === "settings" && !settingsDirty()) fillSettings();
   if (name === "logs") loadLogs();
+  if (name === "chains") render("chains");
   $(".main").scrollTop = 0;
 }
 

@@ -5,12 +5,11 @@ import { refresh } from "../../shared/model/index.js";
 import { mountDialog } from "../../shared/ui/index.js";
 import { findServer } from "../../entities/server/index.js";
 import { viaCandidates } from "./candidates.js";
-import { mountChainDialog } from "./chain-dialog.js";
 import { viaDialogMarkup } from "./markup.js";
 
 export { viaCandidates };
-export { openChainDialog } from "./chain-dialog.js";
-export { removeChain, setMaxChain } from "./chain-actions.js";
+export { makeChain, removeChain } from "./chain-actions.js";
+export { chainList, chainOptions, checkChain } from "./chains.js";
 
 let viaServer = null;
 
@@ -36,6 +35,5 @@ async function saveVia() {
 
 export function mountServerVia() {
   mountDialog(viaDialogMarkup);
-  mountChainDialog();
   $("#via-save").addEventListener("click", saveVia);
 }
