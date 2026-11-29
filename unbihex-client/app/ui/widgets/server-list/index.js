@@ -49,7 +49,8 @@ export function renderServerList() {
   root.innerHTML = groups
     .map((g) => {
       let list = g.servers.filter((s) => !q || s.name.toLowerCase().includes(q) || s.host.toLowerCase().includes(q));
-      if (sortByPing) {
+      // Not while pings are arriving: the rows would jump with every result.
+      if (sortByPing && !pinging.size) {
         const key = (s) => (s.unsupported ? 1e9 : s.ping_ms ?? 1e8);
         list = [...list].sort((a, b) => key(a) - key(b));
       }
