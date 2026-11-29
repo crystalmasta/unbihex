@@ -152,7 +152,7 @@ impl Instance {
     pub fn tun_info(&self) -> Option<&TunInfo>;                 // имя, индекс, адреса, DNS, MTU интерфейса
     pub fn server_ips(&self) -> Vec<IpAddr>;                    // адреса прокси-серверов (маршруты мимо TUN, §12)
     pub fn counters(&self) -> Arc<stats::Counters>;             // proxy_up/down, direct_up/down
-    pub async fn shutdown(self);                                // останавливает inbound-ы, ждёт задачи до 5 с
+    pub async fn shutdown(self);                                // останавливает inbound-ы (http/mixed/socks закрывают и установленные туннели), ждёт задачи до 5 с
 }
 ```
 
