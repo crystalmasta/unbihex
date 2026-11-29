@@ -165,10 +165,16 @@ async fn pump_tx(
     }
 }
 
+/// Empty datagrams in a row after which the hop is taken as dead.
+const MAX_EMPTY: u32 = 64;
+
 /// Queue from the hop: one buffer for the pump's life, one copy per datagram.
 async fn pump_rx(stream: Arc<dyn PacketStream>, queue: mpsc::Sender<Bytes>, shared: Arc<Shared>) {
     let mut dead = shared.dead_tx.subscribe();
     let mut buf = vec![0u8; RECV_BUF];
+    // Empty datagrams in a row: QUIC never sends one, so a hop that keeps
+    // returning them is broken.
+    let mut empty = 0u32;
     loop {
         let got = tokio::select! {
             biased;
@@ -176,8 +182,21 @@ async fn pump_rx(stream: Arc<dyn PacketStream>, queue: mpsc::Sender<Bytes>, shar
             r = stream.recv(&mut buf) => r,
         };
         let n = match got {
-            Ok(0) => continue,
-            Ok(n) => n,
+            Ok(0) => {
+                empty += 1;
+                if empty > MAX_EMPTY {
+                    tracing::debug!("chain: the hop keeps returning empty datagrams");
+                    shared.kill();
+                    break;
+                }
+                // Give the runtime a turn (and `abort` a point to stop at).
+                tokio::task::yield_now().await;
+                continue;
+            }
+            Ok(n) => {
+                empty = 0;
+                n
+            }
             Err(e) => {
                 tracing::debug!("chain: the hop failed to receive a datagram: {e}");
                 shared.kill();
@@ -738,7 +757,6 @@ mod tests {
     /// an await that returns Pending). The runtime is shut down in the
     /// background: the spinning task cannot be joined.
     #[test]
-    #[ignore = "bug: pump_rx spins on a hop whose recv returns Ok(0) without pending and drop cannot end it (chain_socket.rs:179)"]
     fn zero_length_recv_forever_does_not_spin_and_ends_on_drop() {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let (calls, ended) = rt.block_on(async {
