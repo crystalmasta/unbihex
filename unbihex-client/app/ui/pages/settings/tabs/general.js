@@ -1,7 +1,7 @@
 // Вкладка «Общие».
 export const generalMarkup = `          <fieldset data-tab="general">
             <legend>Обновления<button type="button" class="info-btn" data-info="i-updates" aria-label="Подробнее">ⓘ</button></legend>
-            <p class="info" id="i-updates" hidden>Unbihex спрашивает у GitHub последний релиз <code>crystalmasta/unbihex</code> (только по HTTPS) не чаще раза в сутки. Ничего не скачивается без кнопки «Обновить». На Windows скачивается установщик, на Android — APK для вашего процессора; файл сверяется с SHA-256 из того же релиза, подпись APK проверяет Android. На macOS и Linux — только ссылка на релиз. Ошибка сети не мешает VPN: проверка тихо повторится позже.</p>
+            <p class="info" id="i-updates" hidden>Unbihex спрашивает у GitHub последний релиз <code>crystalmasta/unbihex</code> (только по HTTPS) не чаще раза в сутки. Ничего не скачивается без кнопки «Обновить». На Windows x64 скачивается установщик или portable-архив для вашей установки: клиент закроется, обновится и запустится снова (может потребоваться подтверждение администратора), на Android — APK для вашего процессора; файл сверяется с SHA-256 из того же релиза, подпись APK проверяет Android. На macOS и Linux — только ссылка на релиз. Ошибка сети не мешает VPN: проверка тихо повторится позже.</p>
             <label class="check"><input name="check_updates" type="checkbox" /> <span>Проверять обновления автоматически</span></label>
             <div class="form-actions">
               <button type="button" class="btn" id="update-check">Проверить сейчас</button>

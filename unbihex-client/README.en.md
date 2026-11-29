@@ -491,9 +491,19 @@ What it holds (fields an older file lacks get their defaults):
     tree; empty: `reports` in the data folder); `report_keep`: how many reports to keep (10, 1–100).
 
 Next to it, `update.json` keeps the time and result of the last update check (the latest release of
-`crystalmasta/unbihex` on GitHub). The installer is downloaded only with the "Обновить" button (Windows, Android)
-and checked against `SHA256SUMS.txt` of the same release; macOS and Linux get the release link, `unbihex-cli` has
-the `check-update` command.
+`crystalmasta/unbihex` on GitHub; pre-releases are never offered). The file is downloaded only with the "Обновить"
+button (Windows x64, Android), only over HTTPS from `github.com/crystalmasta/unbihex/releases/download/`, and is
+checked against `SHA256SUMS.txt` of the same release before it is run; on a mismatch nothing is installed. On
+Windows x64 the client keeps the verified file (the setup program or the portable archive, depending on how this copy
+was installed) in the data folder, disconnects the VPN and exits; a helper (PowerShell, no data pasted into the
+command) checks the SHA-256 once more, installs the update (the setup runs silently and asks for administrator
+rights) and starts Unbihex again. The reason of a failure is shown once at the next start (`update-error.txt`).
+macOS and Linux get the release link, `unbihex-cli` has the `check-update` command.
+
+The data folder is locked by the `client.lock` file while the client runs (desktop: the app and `unbihex-cli`): a
+second process with the same folder does not start, so it cannot roll back the network settings of a live session.
+A subscription shows its term: "Active" with the end date, "Expires today", "Expired", "Unlimited subscription"
+(`expire=0`) or "No end date reported".
 
 ## Author and license
 

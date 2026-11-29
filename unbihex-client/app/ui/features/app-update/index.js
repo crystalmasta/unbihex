@@ -1,6 +1,6 @@
 // Updates from inside the app (issue #54): "Проверить сейчас", what the new
 // version brings (the release notes as plain text) and "Обновить". Nothing is
-// downloaded without that button; Windows and Android install the verified
+// downloaded without that button; Windows x64 and Android install the verified
 // file, other systems get the release page.
 import { checkUpdate, installUpdate } from "../../shared/api/index.js";
 import { $ } from "../../shared/lib/index.js";
@@ -60,7 +60,7 @@ export async function installNow(btn) {
   const v = shown.latest.version;
   const windows = store.S && store.S.platform === "windows";
   const ask = windows
-    ? `Скачать и установить Unbihex ${v}? Файл сверяется с SHA-256 из релиза. Затем откроется установщик, а Unbihex закроется — VPN отключится.`
+    ? `Скачать и установить Unbihex ${v}? Файл сверяется с SHA-256 из релиза. Затем Unbihex закроется (VPN отключится), обновится и запустится снова; Windows может запросить права администратора.`
     : `Скачать Unbihex ${v} и открыть установку? Файл сверяется с SHA-256 из релиза, подпись проверит Android.`;
   if (!confirm(ask)) return;
   btn.disabled = true;

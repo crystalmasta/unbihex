@@ -2,6 +2,11 @@
 //! `crystalmasta/unbihex` on GitHub (HTTPS only), compared with this build by
 //! semver; the installer for this device is downloaded only on request and
 //! checked against `SHA256SUMS.txt` of the same release before use.
+//! Windows (x64): the verified file is installed by a helper after the app
+//! has exited, and the app is started again (see [`windows`]).
+
+#[cfg(windows)]
+pub mod windows;
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -137,6 +142,8 @@ pub enum Package {
     AndroidArmv7,
     /// `…-windows-setup.exe`.
     WindowsSetup,
+    /// `…-windows-portable.zip`.
+    WindowsPortable,
 }
 
 impl Package {
@@ -150,11 +157,19 @@ impl Package {
             } else {
                 None
             }
-        } else if cfg!(windows) {
-            Some(Package::WindowsSetup)
         } else {
-            None
+            Self::windows()
         }
+    }
+
+    #[cfg(windows)]
+    fn windows() -> Option<Package> {
+        windows::installed_package()
+    }
+
+    #[cfg(not(windows))]
+    fn windows() -> Option<Package> {
+        None
     }
 
     fn suffix(self) -> &'static str {
@@ -162,12 +177,14 @@ impl Package {
             Package::AndroidArm64 => "-android-arm64.apk",
             Package::AndroidArmv7 => "-android-armv7.apk",
             Package::WindowsSetup => "-windows-setup.exe",
+            Package::WindowsPortable => "-windows-portable.zip",
         }
     }
 
     /// The file of this package in `release`.
     pub fn asset(self, release: &Release) -> Option<&Asset> {
-        release.assets.iter().find(|a| a.name.ends_with(self.suffix()) && a.name.starts_with("Unbihex-"))
+        let name = format!("Unbihex-{}{}", release.version, self.suffix());
+        release.assets.iter().find(|a| a.name == name)
     }
 }
 
@@ -352,9 +369,18 @@ pub async fn check() -> Result<UpdateInfo> {
     Ok(UpdateInfo { current: CURRENT.into(), latest, newer, installable })
 }
 
+/// A downloaded release file that matched `SHA256SUMS.txt`.
+#[derive(Debug)]
+pub struct Downloaded {
+    /// Where it was saved.
+    pub path: PathBuf,
+    /// Its SHA-256, as listed in the release.
+    pub sha256: [u8; 32],
+}
+
 /// Downloads the installer of `package` from `release` into `dir` and checks
-/// it against the release's `SHA256SUMS.txt`; the verified file's path.
-pub async fn download(release: &Release, package: Package, dir: &Path) -> Result<PathBuf> {
+/// it against the release's `SHA256SUMS.txt`; the verified file.
+pub async fn download(release: &Release, package: Package, dir: &Path) -> Result<Downloaded> {
     let asset = package.asset(release).ok_or_else(|| ClientError::Update("в релизе нет файла для этого устройства".into()))?;
     let sums = release
         .assets
@@ -374,7 +400,7 @@ pub async fn download(release: &Release, package: Package, dir: &Path) -> Result
     let name = Path::new(&asset.name).file_name().ok_or_else(|| ClientError::Update("неверное имя файла".into()))?;
     let path = dir.join(name);
     std::fs::write(&path, &file).map_err(|e| ClientError::Update(format!("файл не сохранён: {e}")))?;
-    Ok(path)
+    Ok(Downloaded { path, sha256: want })
 }
 
 #[cfg(test)]
@@ -406,6 +432,7 @@ mod tests {
         assert_eq!(r.notes, "Новое\n\n- fix & more x");
         assert!(Package::AndroidArm64.asset(&r).is_some());
         assert!(Package::AndroidArmv7.asset(&r).is_none());
+        assert!(Package::WindowsPortable.asset(&r).is_none());
         // Files from anywhere but our release downloads are dropped.
         assert!(Package::WindowsSetup.asset(&r).is_none());
         let pre = br#"{"tag_name":"v0.3.0-rc.1","prerelease":true}"#;

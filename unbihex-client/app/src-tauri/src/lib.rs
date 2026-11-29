@@ -1234,8 +1234,8 @@ fn start_update_checks(app: AppHandle) {
 }
 
 /// "Обновить": the installer of the latest release for this device, checked
-/// against the release's SHA-256 sums. Windows: the setup is started and the
-/// app quits (the window asked first). Android: the system installer opens;
+/// against the release's SHA-256 sums. Windows x64: a helper installs it after
+/// the app quits (the window asked first) and starts the app again. Android: the system installer opens;
 /// Android checks the signature. Elsewhere: an error with the release page.
 #[tauri::command]
 async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
@@ -1254,8 +1254,8 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<()
             .await
             .map_err(err)?
             .map_err(err)?;
-        let path = update::download(&info.latest, package, std::path::Path::new(&dir)).await.map_err(err)?;
-        let path = path.display().to_string();
+        let got = update::download(&info.latest, package, std::path::Path::new(&dir)).await.map_err(err)?;
+        let path = got.path.display().to_string();
         tauri::async_runtime::spawn_blocking(move || app.unbihex_vpn().install_apk(&path))
             .await
             .map_err(err)?
@@ -1264,14 +1264,12 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<()
     }
     #[cfg(windows)]
     {
-        let dir = std::env::temp_dir().join("unbihex-update");
-        let path = update::download(&info.latest, package, &dir).await.map_err(err)?;
+        let staged = update::windows::download(&info.latest, package, state.client.dir()).await.map_err(err)?;
         let _op = state.op.lock().await;
+        // The helper waits for this process; if it cannot start, nothing has changed.
+        staged.launch(state.client.dir()).map_err(err)?;
         do_disconnect(&app, &state.client).await;
-        std::process::Command::new(&path)
-            .spawn()
-            .map_err(|e| format!("установщик не запустился: {e}"))?;
-        tracing::info!("update: {} started, quitting", path.display());
+        tracing::info!("update: {} is staged, quitting", info.latest.version);
         app.exit(0);
         Ok(())
     }
@@ -1427,7 +1425,7 @@ pub fn run() {
                 platform_name()
             );
             #[cfg(windows)]
-            let notice = apply_saved_autostart(&client);
+            let notice = apply_saved_autostart(&client).or_else(|| update::windows::take_install_error(client.dir()));
             #[cfg(not(windows))]
             let notice = None;
             app.manage(AppState {
