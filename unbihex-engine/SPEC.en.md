@@ -404,9 +404,9 @@ impl Dispatcher {
 2. Pick the outbound (§6) from the current table; for direct, resolve and check the addresses (§6.1).
 3. Connect with the `handshake_timeout_secs` timeout.
 4. TCP relay: bidirectional copying. When one side closes (EOF), `shutdown()` the write half of the other and wait for
-   it at most 10 s. With no traffic for `tcp_idle_secs`, close both ends. The buffer per direction is 16 KB; when a read
-   fills it completely (a bulk flow), it grows to 64 KB: that almost doubles the speed, while idle connections stay at
-   16 KB.
+   it at most 10 s. With no traffic for `tcp_idle_secs`, close both ends. The buffer per direction is 4 KB; when a read
+   fills it completely (a bulk flow), it grows to 64 KB: that almost doubles the speed; a short read (under 4 KB)
+   returns it to 4 KB, so quiet connections hold no large buffers.
 5. UDP relay: two tasks, up and down. With no packets for `udp_idle_secs`, close. The buffer is 65,535 bytes.
 6. Bytes are counted in `stats::Counters`: proxied or direct (`Outbound::is_direct`).
 7. Per-connection logs are at `debug` (at `info` they would add up to a browsing history):
@@ -668,6 +668,9 @@ atyp:    0x01 = IPv4 (4 B), 0x02 = domain (1 B length + bytes), 0x03 = IPv6 (16 
 - The header goes out together with the client's first data if it is ready within 5 ms, otherwise alone: fewer RTTs
   and no size signature of a header record. A read started before the first write waits that long, but wakes as soon
   as a write has sent the header with data; only connections where the client writes nothing wait the whole time.
+- The server must send its response header within 15 s of the request header going out, otherwise the read fails with
+  `vless: no response header within 15s` (`TimedOut`, reason `timeout`): `handshake_timeout_secs` covers only the
+  connect, and a silent server would otherwise hold the connection until `tcp_idle_secs`.
 - The server response `version | addons len (N) | addons (N B)` is read lazily on the first read; version ≠ 0 is an
   error.
 - UDP: every packet in both directions is `length u16 BE | payload` (command 0x02); one VLESS stream is one
@@ -735,7 +738,7 @@ atyp:    0x01 = IPv4 (4 B), 0x02 = domain (1 B length + bytes), 0x03 = IPv6 (16 
 - **An end without close_notify.** A server that closes TCP without a close_notify ends a tunnel's stream (TLS of
   VLESS, VMess, Trojan, their WebSocket and gRPC) as a normal end, as Go's `crypto/tls` in Xray and sing-box does:
   rustls calls it an error, and the relay would tear down both directions instead of passing the end on.
-- **Bulk reads.** Without Vision, TLS is read in large blocks: one socket `read` of up to 64 KB, rustls parses records
+- **Bulk reads.** Without Vision, TLS is read in large blocks: one socket `read` of up to 64 KB (the buffer starts at 4 KB, doubles on full reads and returns to 4 KB after a short one), rustls parses records
   from memory; a write goes out as one `write` (`write_vectored`). With Vision, reads take exactly one record at a time
   (`tls_stream.rs`): after the direct-copy command nothing more may have been read.
 
