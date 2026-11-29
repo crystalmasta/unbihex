@@ -74,6 +74,7 @@ fn client(s: &Server, user: &str, vision: bool) -> VlessOutbound {
             host: "vless.test".into(),
             port: s.port,
             addrs: vec![addr],
+            via: None,
         },
         Some(tls),
         Default::default(),

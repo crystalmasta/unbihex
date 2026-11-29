@@ -154,6 +154,7 @@ fn client_at(
             host: SITE.into(),
             port: addr.port(),
             addrs: vec![addr],
+            via: None,
         },
         None,
         Default::default(),
