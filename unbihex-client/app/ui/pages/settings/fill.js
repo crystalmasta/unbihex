@@ -28,6 +28,7 @@ export function fillSettings() {
   f.dns_upstream.value = s.dns_upstream.join(", ");
   f.dns_direct.value = (s.dns_direct || []).join(", ");
   f.mtu.value = s.mtu;
+  f.max_chain.value = String(s.max_chain || 2);
   // An older settings object has no `mux`; the engine defaults it on, so an
   // unticked box must not silently turn it off.
   f.udp_mux.checked = s.mux !== false;

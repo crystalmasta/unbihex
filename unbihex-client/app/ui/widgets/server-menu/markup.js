@@ -7,6 +7,7 @@ export const serverMenuMarkup = `<dialog id="dlg-server">
       <p class="hint reason" id="srv-cert-hint" hidden>Сертификат не для этого адреса. Если доверяете провайдеру, можно доверять сертификату сервера: «Доверять сертификату…» ниже.</p>
       <div class="menu-list">
         <button type="button" class="btn" id="srv-select">Выбрать этот сервер</button>
+        <button type="button" class="btn" id="srv-via">Через сервер…</button>
         <button type="button" class="btn" id="srv-fp">Отпечаток TLS…</button>
         <button type="button" class="btn" id="srv-trust">Доверять сертификату…</button>
         <button type="button" class="btn" id="srv-untrust">Сбросить доверенный сертификат</button>

@@ -6,6 +6,7 @@ import { findServer, hasFp } from "../../entities/server/index.js";
 import { activeTemplate, autoTitle, templates } from "../../entities/template/index.js";
 import { toggleAuto, toggleTemplateServer } from "../../features/auto-select/index.js";
 import { openTrustDialog, resetTrust } from "../../features/trust-cert/index.js";
+import { openViaDialog } from "../../features/server-via/index.js";
 import { openFpDialog } from "../../features/fingerprint/index.js";
 import { removeServer } from "../../features/remove-server/index.js";
 import { selectServer } from "../../features/select-server/index.js";
@@ -30,6 +31,7 @@ export function openServerMenu(id) {
   $("#srv-select").hidden = !!s.unsupported || s.id === S.data.selected;
   $("#srv-fp").hidden = !hasFp(s);
   $("#srv-fp").textContent = `Отпечаток TLS: ${s.fingerprint || "как в настройках"}…`;
+  $("#srv-via").hidden = S.data.settings.max_chain === 1 || !!s.unsupported;
   $("#srv-trust").hidden = !s.can_trust || !!s.trusted_sha256;
   $("#srv-untrust").hidden = !s.trusted_sha256;
   $("#srv-cert-hint").hidden = !(s.can_trust && !s.trusted_sha256 && s.ping_error === CERT_NAME_ERROR);
@@ -63,6 +65,7 @@ export function mountServerMenu() {
     openServerMenu(t.dataset.menuServer);
   });
   $("#srv-select").addEventListener("click", () => serverMenuAction(selectServer));
+  $("#srv-via").addEventListener("click", () => serverMenuAction(openViaDialog));
   $("#srv-fp").addEventListener("click", () => serverMenuAction(openFpDialog));
   $("#srv-trust").addEventListener("click", () => serverMenuAction(openTrustDialog));
   $("#srv-untrust").addEventListener("click", () => serverMenuAction(resetTrust));

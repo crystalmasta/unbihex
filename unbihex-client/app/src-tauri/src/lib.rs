@@ -525,6 +525,20 @@ async fn set_server_auto(
     regroup(&app, &state, None).await
 }
 
+/// Sets or clears the server a server connects through (a chain); takes effect at
+/// the next connection.
+#[tauri::command]
+fn set_server_via(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: Uuid,
+    via: Option<Uuid>,
+) -> Result<(), String> {
+    state.client.set_server_via(id, via).map_err(err)?;
+    notify(&app);
+    Ok(())
+}
+
 /// After a change of auto-select servers: rebuilds a running group when auto-select
 /// is on and the change touched what it uses (`template`: the template changed,
 /// `None`: the servers without a template).
@@ -1444,6 +1458,7 @@ pub fn run() {
             remove_subscription,
             remove_server,
             set_server_auto,
+            set_server_via,
             create_template,
             update_template,
             set_template_server,

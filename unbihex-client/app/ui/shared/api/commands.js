@@ -17,6 +17,7 @@ export const pingServers = (ids) => invoke("ping", { ids });
 export const selectServer = (id) => invoke("select_server", { id });
 export const removeServer = (id) => invoke("remove_server", { id });
 export const setServerAuto = (id, excluded) => invoke("set_server_auto", { id, excluded });
+export const setServerVia = (id, via) => invoke("set_server_via", { id, via });
 export const setServerFingerprint = (id, fingerprint) => invoke("set_server_fingerprint", { id, fingerprint });
 
 export const probeServerCert = (id) => invoke("probe_server_cert", { id });

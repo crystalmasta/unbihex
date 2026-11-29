@@ -20,6 +20,8 @@ function serverHtml(s) {
   if (!s.unsupported || pinging.has(s.id) || s.ping_ms != null || s.ping_error) meta.push(pingHtml(s));
   if (s.fingerprint && hasFp(s)) meta.push(`<span class="s-fp">отпечаток ${esc(s.fingerprint)}</span>`);
   if (s.trusted_sha256) meta.push('<span class="s-fp" title="Сертификат сервера доверен: принимается только он">сертификат доверен</span>');
+  if (s.via) meta.push(`<span class="s-fp" title="Подключение идёт через другой сервер">через ${esc(s.via_name || "?")}</span>`);
+  if (s.chain_error) meta.push('<span class="reason" title="Цепочка сломана: первый сервер удалён, не поддерживается или цепочка слишком длинная">цепочка недоступна</span>');
   if (s.unsupported) meta.push(`<span class="reason">${esc(s.unsupported)}</span>`);
   const off = autoOff(s);
   return `<div class="server${sel ? " selected" : ""}${s.unsupported ? " unsupported" : ""}${off ? " auto-off" : ""}" data-server="${s.id}"${sel ? ' aria-current="true"' : ""}>

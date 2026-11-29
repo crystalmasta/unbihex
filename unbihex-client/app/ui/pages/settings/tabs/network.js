@@ -4,6 +4,14 @@ export const networkMarkup = `          <fieldset data-tab="network">
             <label><span class="lbl">MTU туннеля</span><input name="mtu" type="number" min="1280" max="9000" /></label>
             <label class="check"><input name="udp_mux" type="checkbox" /> <span>UDP через одно соединение Mux.Cool<button type="button" class="info-btn" data-info="i-udp-mux" aria-label="Подробнее">ⓘ</button></span></label>
             <p class="info" id="i-udp-mux" hidden>Для VLESS, в том числе Vision. Выключено — своё соединение на каждый адрес. В XHTTP не действует: там UDP и так идёт общим пулом.</p>
+            <label><span class="lbl">Длина цепочки серверов<button type="button" class="info-btn" data-info="i-chain" aria-label="Подробнее">ⓘ</button></span>
+              <select name="max_chain">
+                <option value="1">1 — без цепочек</option>
+                <option value="2">2 сервера</option>
+                <option value="3">3 сервера</option>
+              </select>
+            </label>
+            <p class="info" id="i-chain" hidden>Каждый лишний сервер добавляет шифрование и задержку.</p>
           </fieldset>
           <fieldset class="desktop-only" data-tab="network">
             <legend>Локальный прокси</legend>

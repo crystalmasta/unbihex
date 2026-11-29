@@ -27,6 +27,7 @@ export function formSettings() {
     dns_upstream: f.dns_upstream.value.split(/[\s,;]+/).filter(Boolean),
     dns_direct: f.dns_direct.value.split(/[\s,;]+/).filter(Boolean),
     mtu: Math.min(9000, Math.max(1280, parseInt(f.mtu.value, 10) || 1500)),
+    max_chain: parseInt(f.max_chain.value, 10) || 2,
     mux: f.udp_mux.checked,
     user_agent: f.user_agent.value.trim(),
     auto_select: f.auto_select.value,
