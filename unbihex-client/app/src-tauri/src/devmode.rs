@@ -127,7 +127,10 @@ pub async fn report_share(app: AppHandle, state: State<'_, AppState>, name: Stri
             app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map_or(0, |h| h.0 as isize)
         };
         #[cfg(not(windows))]
-        let owner = 0;
+        let owner = {
+            let _ = &app;
+            0
+        };
         let to = tauri::async_runtime::spawn_blocking(move || unbihex_client_core::platform::save_text_dialog(owner, &name))
             .await
             .map_err(err)?;
@@ -163,7 +166,10 @@ pub async fn report_dir_choose(app: AppHandle, state: State<'_, AppState>) -> Re
             app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map_or(0, |h| h.0 as isize)
         };
         #[cfg(not(windows))]
-        let owner = 0;
+        let owner = {
+            let _ = &app;
+            0
+        };
         tauri::async_runtime::spawn_blocking(move || {
             unbihex_client_core::platform::choose_folder_dialog(owner, "Папка для отчётов Unbihex")
         })

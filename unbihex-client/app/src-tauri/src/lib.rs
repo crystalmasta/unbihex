@@ -878,7 +878,10 @@ async fn save_logs(app: AppHandle, state: State<'_, AppState>) -> Result<Option<
             .and_then(|w| w.hwnd().ok())
             .map_or(0, |h| h.0 as isize);
         #[cfg(not(windows))]
-        let owner = 0;
+        let owner = {
+            let _ = &app;
+            0
+        };
         let path = tauri::async_runtime::spawn_blocking(move || {
             unbihex_client_core::platform::save_text_dialog(owner, &name)
         })
