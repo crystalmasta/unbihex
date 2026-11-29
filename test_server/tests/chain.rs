@@ -4,6 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+// The loopback hysteria2 server of the engine tests.
+#[path = "../../unbihex-engine/tests/common/hy2_server.rs"]
+mod hy2_server;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -463,4 +466,147 @@ async fn a_hot_reload_moves_b_to_another_a() {
         (1, 2)
     );
     inst.shutdown().await;
+}
+
+/// A shadowsocks server for UDP only: one upstream socket per client and target,
+/// so a flow keeps its source port, which QUIC needs.
+async fn ss_udp_server(
+    method: unbihex_engine::outbound::shadowsocks::Method,
+    password: &str,
+) -> std::net::SocketAddr {
+    use unbihex_engine::address::{parse_socks_addr, write_socks_addr};
+    use unbihex_engine::outbound::shadowsocks::{evp_bytes_to_key, open_udp, seal_udp};
+    let key = Arc::new(evp_bytes_to_key(password.as_bytes(), method.key_len()));
+    let sock = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut flows = std::collections::HashMap::new();
+        let mut buf = vec![0u8; 65_535];
+        while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
+            let Ok(range) = open_udp(method, &key, &mut buf[..n]) else {
+                continue;
+            };
+            let plain = buf[range].to_vec();
+            let Ok((target, used)) = parse_socks_addr(&plain) else {
+                continue;
+            };
+            let to: std::net::SocketAddr = target.to_string().parse().unwrap();
+            let up = match flows.get(&(peer, to)) {
+                Some(u) => Arc::clone(u),
+                None => {
+                    let u = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+                    u.connect(to).await.unwrap();
+                    flows.insert((peer, to), u.clone());
+                    let (u2, sock, key) = (u.clone(), sock.clone(), key.clone());
+                    tokio::spawn(async move {
+                        let mut rbuf = vec![0u8; 65_535];
+                        while let Ok(m) = u2.recv(&mut rbuf).await {
+                            let mut reply = Vec::new();
+                            write_socks_addr(&target, &mut reply).unwrap();
+                            reply.extend_from_slice(&rbuf[..m]);
+                            let _ = sock.send_to(&seal_udp(method, &key, &reply), peer).await;
+                        }
+                    });
+                    u
+                }
+            };
+            let _ = up.send(&plain[used..]).await;
+        }
+    });
+    addr
+}
+
+/// B behind a VLESS server A, over its UDP flow (xudp over the TLS stream): the
+/// datagrams of a shadowsocks server and the QUIC packets of a hysteria2 one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shadowsocks_and_hysteria2_b_behind_a_vless_a() {
+    use unbihex_engine::config::{Hysteria2Config, Secret};
+    use unbihex_engine::net::SocketFactory;
+    use unbihex_engine::outbound::hysteria2::Hysteria2Outbound;
+    use unbihex_engine::outbound::shadowsocks::Method;
+    use unbihex_engine::outbound::{build_outbound_with, ServerEndpoint};
+
+    let cert = cert();
+    let a = node(UA, &cert).await;
+    let all = build(vec![server("a", a.port, UA, None)], "a").await;
+    let a_out = pick(&all, "a");
+    let built: std::collections::HashMap<String, Arc<dyn Outbound>> =
+        [("a".to_string(), a_out.clone())].into_iter().collect();
+    let udp = udp_echo().await;
+    let tcp = tcp_echo().await;
+    // B's own sockets: none may be made.
+    let made = Arc::new(AtomicUsize::new(0));
+    let m = made.clone();
+    let sockets = Arc::new(SocketFactory::new(
+        None,
+        Some(Arc::new(move |_| {
+            m.fetch_add(1, Ordering::SeqCst);
+            true
+        })),
+    ));
+    let echo_udp = |b: Arc<dyn Outbound>, sizes: Vec<usize>| async move {
+        let ps = b.connect_udp(&session(Network::Udp, udp)).await.unwrap();
+        for size in sizes {
+            let msg = vec![size as u8; size];
+            ps.send(&msg).await.unwrap();
+            let mut buf = vec![0u8; 65_535];
+            let n = tokio::time::timeout(Duration::from_secs(20), ps.recv(&mut buf))
+                .await
+                .expect("no reply")
+                .unwrap();
+            assert_eq!(&buf[..n], &msg[..], "size {size}");
+        }
+    };
+
+    // Shadowsocks B.
+    let ss = ss_udp_server(Method::Chacha20Poly1305, "pw").await;
+    let cfg = Config::from_json(
+        &json!({"outbounds": [
+            {"type":"shadowsocks","tag":"b","server":"127.0.0.1","port":ss.port(),
+             "method":"chacha20-ietf-poly1305","password":"pw","detour":"a"},
+            server("a", a.port, UA, None)
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let resolver = Arc::new(Resolver::System);
+    let ctx = OutboundContext {
+        sockets: sockets.clone(),
+        resolver: resolver.clone(),
+        server_resolver: resolver,
+        fakeip: None,
+    };
+    let b = build_outbound_with(&cfg.outbounds[0], &ctx, &built)
+        .await
+        .unwrap();
+    echo_udp(b.clone(), vec![1, 64, 1300]).await;
+
+    // Hysteria2 B: QUIC inside the flow, TCP streams and datagrams in it.
+    let hy = hy2_server::hy2_server().await;
+    let server_ep = ServerEndpoint::chained("127.0.0.1", hy.addr.port(), a_out).unwrap();
+    let b: Arc<dyn Outbound> = Arc::new(
+        Hysteria2Outbound::with_extra_roots(
+            &Hysteria2Config {
+                tag: "h".into(),
+                detour: Some("a".into()),
+                server: "127.0.0.1".into(),
+                port: hy.addr.port(),
+                password: Secret("pw".into()),
+                sni: Some("hy2.test".into()),
+                pinned_sha256: Vec::new(),
+                salamander_password: None,
+            },
+            server_ep,
+            sockets,
+            vec![hy.cert.clone()],
+        )
+        .unwrap(),
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+        echo_through(&b, tcp, 50_000).await;
+        echo_udp(b.clone(), vec![1, 64, 1200, 3000]).await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(made.load(Ordering::SeqCst), 0, "B made a socket of its own");
 }

@@ -1,6 +1,6 @@
 //! Loopback test servers written from SPEC §11: TCP/UDP echo, a minimal VLESS
 //! server (plain and TLS) and a minimal Shadowsocks server.
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+#![allow(dead_code, unused_imports, clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use unbihex_engine::address::{
-    Address, TargetAddr, parse_socks_addr, read_socks_addr, write_socks_addr,
+    parse_socks_addr, read_socks_addr, write_socks_addr, Address, TargetAddr,
 };
-use unbihex_engine::outbound::shadowsocks::{Method, SsStream, open_udp, seal_udp};
+use unbihex_engine::outbound::shadowsocks::{open_udp, seal_udp, Method, SsStream};
 
 pub const UUID: &str = "b831381d-6324-4d53-ad4f-8cda48b30811";
 
@@ -284,7 +284,7 @@ pub async fn ss_server(method: Method, password: &str) -> SocketAddr {
     ));
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    let udp = UdpSocket::bind(addr).await.unwrap();
+    let udp = Arc::new(UdpSocket::bind(addr).await.unwrap());
     let k2 = key.clone();
     tokio::spawn(async move {
         while let Ok((s, _)) = l.accept().await {
@@ -299,6 +299,10 @@ pub async fn ss_server(method: Method, password: &str) -> SocketAddr {
         }
     });
     tokio::spawn(async move {
+        // One upstream socket per (client, target): a flow keeps its source port,
+        // as QUIC needs, and answers come back whenever they come.
+        let mut flows: std::collections::HashMap<(SocketAddr, SocketAddr), Arc<UdpSocket>> =
+            std::collections::HashMap::new();
         let mut buf = vec![0u8; 65_535];
         while let Ok((n, peer)) = udp.recv_from(&mut buf).await {
             let Ok(range) = open_udp(method, &k2, &mut buf[..n]) else {
@@ -306,20 +310,28 @@ pub async fn ss_server(method: Method, password: &str) -> SocketAddr {
             };
             let plain = buf[range].to_vec();
             let (target, used) = parse_socks_addr(&plain).unwrap();
-            let fwd = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            fwd.send_to(&plain[used..], resolve(&target).await)
-                .await
-                .unwrap();
-            let mut rbuf = [0u8; 65_535];
-            let Ok(Ok(m)) =
-                tokio::time::timeout(std::time::Duration::from_secs(2), fwd.recv(&mut rbuf)).await
-            else {
-                continue;
+            let to = resolve(&target).await;
+            let fwd = match flows.get(&(peer, to)) {
+                Some(f) => f.clone(),
+                None => {
+                    let f = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+                    flows.insert((peer, to), f.clone());
+                    let (f2, udp, k3, target) =
+                        (f.clone(), udp.clone(), k2.clone(), target.clone());
+                    tokio::spawn(async move {
+                        let mut rbuf = vec![0u8; 65_535];
+                        while let Ok(m) = f2.recv(&mut rbuf).await {
+                            let mut reply = Vec::new();
+                            write_socks_addr(&target, &mut reply).unwrap();
+                            reply.extend_from_slice(&rbuf[..m]);
+                            let _ = udp.send_to(&seal_udp(method, &k3, &reply), peer).await;
+                        }
+                    });
+                    f.connect(to).await.unwrap();
+                    f
+                }
             };
-            let mut reply = Vec::new();
-            write_socks_addr(&target, &mut reply).unwrap();
-            reply.extend_from_slice(&rbuf[..m]);
-            let _ = udp.send_to(&seal_udp(method, &k2, &reply), peer).await;
+            let _ = fwd.send(&plain[used..]).await;
         }
     });
     addr
