@@ -76,6 +76,96 @@ function Get-UnbihexInstallDir {
     }
 }
 
+# Creates $Path with an explicit, non-inherited DACL: Full Control for $Sids only. The ACL is
+# applied by CreateDirectory itself, so no moment exists when the folder has other rights.
+function New-UnbihexSecureDirectory([string]$Path, [string[]]$Sids = @('S-1-5-32-544', 'S-1-5-18')) {
+    $security = [Security.AccessControl.DirectorySecurity]::new()
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($sid in $Sids) {
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($sid),
+            [Security.AccessControl.FileSystemRights]::FullControl,
+            'ContainerInherit, ObjectInherit',
+            'None',
+            'Allow'))
+    }
+    [IO.Directory]::CreateDirectory($Path, $security) | Out-Null
+}
+
+# Stage 2, runs elevated (a fixed script, values only as arguments). Returns an exit code:
+# 0 done, 1 failure, 2 bad arguments, 3 not the registered folder, 4 copy differs from the hash,
+# 5 installer failed. Nothing runs from a folder the user can write to: the setup is copied
+# into a new folder only Administrators and SYSTEM can use, hashed there, and started there.
+function Invoke-UnbihexElevatedInstall(
+    [string]$Package, [string]$Sha256, [string]$InstallDir,
+    [string]$TempRoot = (Join-Path $env:SystemRoot 'Temp'),
+    [string[]]$Sids = @('S-1-5-32-544', 'S-1-5-18')) {
+    $ErrorActionPreference = 'Stop'
+    $work = $null
+    $source = $null
+    try {
+        if ($Sha256 -notmatch '^[0-9A-Fa-f]{64}$') { return 2 }
+        if ([string]::IsNullOrEmpty($Package) -or [string]::IsNullOrEmpty($InstallDir)) { return 2 }
+        $Package = [IO.Path]::GetFullPath($Package)
+        $InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+        $stage = [IO.Path]::GetDirectoryName($Package)
+        if ($Package.StartsWith('\') -or
+            [IO.Path]::GetFileName($Package) -ne 'update.exe' -or
+            [IO.Path]::GetFileName($stage) -notlike 'unbihex-update-*' -or
+            [string]::IsNullOrEmpty([IO.Path]::GetDirectoryName($stage))) { return 2 }
+        $registered = Get-UnbihexInstallDir
+        if ([string]::IsNullOrEmpty($registered) -or
+            [IO.Path]::GetFullPath($registered).TrimEnd('\') -ne $InstallDir) { return 3 }
+
+        $work = Join-Path $TempRoot ('unbihex-setup-' + [guid]::NewGuid().ToString('N'))
+        New-UnbihexSecureDirectory $work $Sids
+        $copy = Join-Path $work 'update.exe'
+        $source = [IO.File]::Open($Package, 'Open', 'Read', 'Read')
+        $target = [IO.File]::Open($copy, 'CreateNew', 'Write', 'None')
+        try { $source.CopyTo($target) } finally { $target.Dispose() }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [IO.File]::Open($copy, 'Open', 'Read', 'Read')
+            try { $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') } finally { $stream.Dispose() }
+        } finally {
+            $sha.Dispose()
+        }
+        if ($digest -ne $Sha256.ToUpperInvariant()) { return 4 }
+
+        # NSIS requires /D at the end and accepts a path with spaces without quoting it.
+        $install = Start-Process -FilePath $copy -ArgumentList "/S /D=$InstallDir" -WindowStyle Hidden -Wait -PassThru
+        if ($install.ExitCode -ne 0) { return 5 }
+        return 0
+    } catch {
+        return 1
+    } finally {
+        if ($null -ne $source) { $source.Dispose() }
+        if ($null -ne $work) {
+            try { [IO.Directory]::Delete($work, $true) } catch { Write-Verbose $_ }
+        }
+    }
+}
+
+# The stage 2 script: the functions above, copied as they are, and a fixed call that reads
+# its three values from $args.
+function Get-UnbihexElevatedScript {
+    $text = foreach ($name in 'Get-UnbihexInstallDir', 'New-UnbihexSecureDirectory', 'Invoke-UnbihexElevatedInstall') {
+        "function $name {`n" + (Get-Command $name -CommandType Function).ScriptBlock.ToString() + "`n}"
+    }
+    ($text -join "`n") + "`nexit (Invoke-UnbihexElevatedInstall `$args[0] `$args[1] `$args[2])`n"
+}
+
+# Command-line arguments of the elevated PowerShell. The values travel as CLIXML strings
+# (-EncodedArguments), never inside the script text.
+function Get-UnbihexElevatedArguments([string[]]$Values) {
+    $script = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-UnbihexElevatedScript)))
+    $items = ($Values | ForEach-Object { '<S>' + [Security.SecurityElement]::Escape($_) + '</S>' }) -join ''
+    $xml = '<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj RefId="0">' +
+        '<TN RefId="0"><T>System.Collections.ArrayList</T><T>System.Object</T></TN><LST>' + $items + '</LST></Obj></Objs>'
+    $values = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($xml))
+    "-NoLogo -NoProfile -NonInteractive -EncodedCommand $script -EncodedArguments $values"
+}
+
 function Invoke-UnbihexUpdate {
     $ErrorActionPreference = 'Stop'
     $profile = [IO.Path]::GetFullPath($env:UNBIHEX_UPDATE_PROFILE)
@@ -127,9 +217,25 @@ function Invoke-UnbihexUpdate {
         }
 
         if ($env:UNBIHEX_UPDATE_MODE -eq 'setup') {
-            # NSIS requires /D at the end and accepts a path with spaces without quoting it.
-            $install = Start-Process -FilePath $package -ArgumentList "/S /D=$folder" -Verb RunAs -WindowStyle Hidden -Wait -PassThru
-            if ($install.ExitCode -ne 0) { throw "Installer exit code $($install.ExitCode)" }
+            # Only the system PowerShell is elevated, never a file from the profile folder.
+            $systemShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $elevated = Get-UnbihexElevatedArguments @($package, $digest, $folder)
+            try {
+                $install = Start-Process -FilePath $systemShell -ArgumentList $elevated -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+            } catch {
+                if ($_.Exception -is [ComponentModel.Win32Exception] -and $_.Exception.NativeErrorCode -eq 1223) {
+                    throw 'Administrator permission was not granted. Nothing was changed'
+                }
+                throw
+            }
+            switch ($install.ExitCode) {
+                0 { }
+                2 { throw 'The installer was refused: invalid update arguments' }
+                3 { throw 'Unbihex is not installed here by the setup program' }
+                4 { throw 'Update file changed after download' }
+                5 { throw 'The installer failed' }
+                default { throw "Installer step failed (code $($install.ExitCode))" }
+            }
         } else {
             Install-UnbihexPortable $package $folder
         }

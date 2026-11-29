@@ -502,6 +502,7 @@ Windows x64 the client keeps the verified file (the setup program or the portabl
 was installed) in the data folder, disconnects the VPN and exits; a helper (PowerShell, no data pasted into the
 command) checks the SHA-256 once more, installs the update (the setup runs silently and asks for administrator
 rights) and starts Unbihex again. The reason of a failure is shown once at the next start (`update-error.txt`).
+The setup never runs from the data folder: an elevated system PowerShell copies it into a new folder only Administrators and SYSTEM can write to, checks the SHA-256 of the copy again and runs it from there; declining UAC changes nothing.
 macOS and Linux get the release link, `unbihex-cli` has the `check-update` command.
 
 The data folder is locked by the `client.lock` file while the client runs (desktop: the app and `unbihex-cli`): a

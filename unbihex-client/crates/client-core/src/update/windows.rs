@@ -3,7 +3,10 @@
 //! fresh folder of the profile, and checked once more by the helper (a read handle is held
 //! from that check until the install is done). The helper is a fixed PowerShell script
 //! passed as `-EncodedCommand`; everything it needs goes through environment variables,
-//! nothing is pasted into the script or the command line.
+//! nothing is pasted into the script or the command line. For a setup the helper does not
+//! elevate the downloaded file: it starts the system PowerShell elevated with a fixed script
+//! that copies the setup into a new folder only Administrators and SYSTEM can write, hashes
+//! the copy and runs it from there.
 
 use std::path::{Path, PathBuf};
 
