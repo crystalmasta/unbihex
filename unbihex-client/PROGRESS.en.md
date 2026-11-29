@@ -179,6 +179,14 @@ The full plan is in `ROADMAP.en.md`. This file lists what is done and what comes
   any subscriptions; the marks survive subscription updates.
 - Links and JSON subscriptions: `fm` (Xray's finalmask) fragments the TLS ClientHello, as in Xray 26.10.31.
 
+## 29.11 — client 0.2.13, engine 0.1.11 (pre-release)
+- Server chains ("tunnel in a tunnel"): you → first → (middle) → last → internet, up to 3 servers, any protocol, including Hysteria2 and Shadowsocks UDP as a later hop. The next server's host is resolved by the previous one; if any hop fails there is no connection (never direct); only the first server bypasses TUN. The Chains screen: three drop-downs, ping per step and "ping options" through the servers already chosen. Chains are imported from Xray (`dialerProxy`, `proxySettings`) and sing-box (`detour`) subscriptions.
+- Less memory per connection: relay and TLS buffers are 4 KB when idle and up to 64 KB while transferring (about -40% on the bench).
+- Developer journal: every connection gets exactly one close, open entries are closed when the engine stops ("engine stopped"), lost events are noted.
+- From PR #75 (poikilometis): local proxy tunnels close on disconnect, profile lock, duplicate port check, stale responses discarded, subscription term, atomic state writes, Windows auto-update with SHA-256 checks (the setup runs from an admin-only folder), Cargo 1.100 builds, CI on every PR.
+- Single instance on Windows (#63), window at autostart and Tauri 2.12 (#65), autostart after the network is up (#71), XHTTP packet-up on a refused POST (#70).
+- Dependencies: etherparse 0.20.4, url 2.5.9.
+
 ## 24.11 — client 0.2.12, engine 0.1.10 (pre-release)
 - Trusting a server certificate: for TLS servers on a bare IP without `sni` (certificate issued for another name) — per server from its menu, for a whole subscription with the switch on its card or with "Trust all" on the Servers screen. The leaf SHA-256 is pinned; a changed certificate is an error. `pcs` in links (as in Xray).
 - Ping of the server in use on the home screen (under auto-select, the one the balancer picked).
