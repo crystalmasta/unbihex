@@ -1374,6 +1374,24 @@ fn vpn_connected(app: &AppHandle) -> bool {
         .is_some_and(|state| tauri::async_runtime::block_on(state.client.controller.is_connected()))
 }
 
+/// Debug builds: puts `wintun.dll` next to the exe when it is not there. tauri-build copies
+/// the bundle resources next to its own `build` folder, which is not the exe folder when Cargo
+/// keeps intermediate files apart from the final artifacts (`build.build-dir`, the default
+/// layout of Cargo 1.100). Installers and release builds bring the file themselves.
+#[cfg(all(windows, debug_assertions))]
+fn ensure_dev_wintun() {
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) else {
+        return;
+    };
+    let target = dir.join("wintun.dll");
+    if !target.exists() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join("wintun.dll");
+        if let Err(e) = std::fs::copy(&source, &target) {
+            eprintln!("wintun.dll was not copied next to the exe: {e}");
+        }
+    }
+}
+
 /// App entry point (desktop `main` and the mobile entry).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -1393,6 +1411,9 @@ pub fn run() {
             return;
         }
     };
+
+    #[cfg(all(windows, debug_assertions))]
+    ensure_dev_wintun();
 
     let (log_buffer, level) = logs::init("info");
 
