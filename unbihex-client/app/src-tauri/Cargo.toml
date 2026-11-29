@@ -21,7 +21,7 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
-tauri-build = { version = "2.7", features = [] }
+tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
 unbihex-client-core.workspace = true
