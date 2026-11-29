@@ -419,7 +419,8 @@ The app passes a ready engine JSON config to the extension; the extension starts
 
 Server B can be opened through server A: the connection to B runs inside the connection to A (engine SPEC §11.19).
 Your provider sees only A, and B sees A's address instead of yours. The server's "⋯" menu gets a "Through server"
-field (UI stage C2); in `client-core` this is `Client::set_server_via(id, Option<Uuid>)`.
+field (UI stage C2); in `client-core` this is `Client::set_server_via(id, Option<Uuid>)`. The "Chains" screen (after "Servers") shows
+the scheme, the chain length switch, chain cards with ping and a "Connect" button, and a "Create chain" wizard.
 
 - Length: `settings.max_chain` is 1 (chains off), 2 (default: A → B) or 3 (A2 → A → B). The engine itself is always
   limited to three servers.
