@@ -149,7 +149,8 @@ for (const scenario of ["portable", "locked exe", "wrong hash", "setup", "unregi
 // secure folder is created under a temporary path for the current user instead of Administrators.
 const elevatedScript = `$ErrorActionPreference = 'Stop'
 . ([scriptblock]::Create([IO.File]::ReadAllText($env:UNBIHEX_TEST_HELPER)))
-$root = $env:UNBIHEX_TEST_ROOT
+# The script expands 8.3 names (RUNNER~1 on CI) in the paths it gets: expect the long form.
+$root = [IO.Path]::GetFullPath($env:UNBIHEX_TEST_ROOT)
 $scenario = $env:UNBIHEX_TEST_SCENARIO
 $folder = Join-Path $root 'Install Path'
 $stage = Join-Path $root 'profile'
