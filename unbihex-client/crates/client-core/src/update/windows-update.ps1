@@ -89,7 +89,14 @@ function New-UnbihexSecureDirectory([string]$Path, [string[]]$Sids = @('S-1-5-32
             'None',
             'Allow'))
     }
+    # A folder that already exists would keep its own rights: only a new one is used.
+    if ([IO.Directory]::Exists($Path) -or [IO.File]::Exists($Path)) { throw "already exists: $Path" }
     [IO.Directory]::CreateDirectory($Path, $security) | Out-Null
+    $acl = [IO.Directory]::GetAccessControl($Path)
+    if (-not $acl.AreAccessRulesProtected) { throw "inherited rights on $Path" }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($Sids -notcontains $rule.IdentityReference.Value) { throw "unexpected rights on $Path" }
+    }
 }
 
 # Stage 2, runs elevated (a fixed script, values only as arguments). Returns an exit code:
@@ -98,7 +105,7 @@ function New-UnbihexSecureDirectory([string]$Path, [string[]]$Sids = @('S-1-5-32
 # into a new folder only Administrators and SYSTEM can use, hashed there, and started there.
 function Invoke-UnbihexElevatedInstall(
     [string]$Package, [string]$Sha256, [string]$InstallDir,
-    [string]$TempRoot = (Join-Path $env:SystemRoot 'Temp'),
+    [string]$TempRoot = (Join-Path ([Environment]::GetFolderPath('Windows')) 'Temp'),
     [string[]]$Sids = @('S-1-5-32-544', 'S-1-5-18')) {
     $ErrorActionPreference = 'Stop'
     $work = $null
@@ -133,7 +140,10 @@ function Invoke-UnbihexElevatedInstall(
         if ($digest -ne $Sha256.ToUpperInvariant()) { return 4 }
 
         # NSIS requires /D at the end and accepts a path with spaces without quoting it.
-        $install = Start-Process -FilePath $copy -ArgumentList "/S /D=$InstallDir" -WindowStyle Hidden -Wait -PassThru
+        # NSIS unpacks its plugins into %TEMP%: keep them in the protected folder too.
+        $env:TEMP = $work
+        $env:TMP = $work
+        $install = Start-Process -FilePath $copy -ArgumentList "/S /D=$InstallDir" -WorkingDirectory $work -WindowStyle Hidden -Wait -PassThru
         if ($install.ExitCode -ne 0) { return 5 }
         return 0
     } catch {
@@ -218,7 +228,8 @@ function Invoke-UnbihexUpdate {
 
         if ($env:UNBIHEX_UPDATE_MODE -eq 'setup') {
             # Only the system PowerShell is elevated, never a file from the profile folder.
-            $systemShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            # From the API, not %SystemRoot%: the user's environment must not pick the elevated shell.
+            $systemShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
             $elevated = Get-UnbihexElevatedArguments @($package, $digest, $folder)
             try {
                 $install = Start-Process -FilePath $systemShell -ArgumentList $elevated -Verb RunAs -WindowStyle Hidden -Wait -PassThru
