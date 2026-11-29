@@ -1113,27 +1113,30 @@ RFC 1928/1929: CONNECT, опционально логин и пароль. До�
   `detour` адресов нет. Сервер за `detour` в TUN не петляет, потому что идёт внутри потока A.
 - **Балансировщики.** §11.16.
 
-**UDP** (целевое поведение; пока ядро отвечает `Unsupported`, см. «Состояние» ниже). `PacketStream` от
+**UDP.** `PacketStream` от
 `A.connect_udp(Session{ target = B })` — канал датаграмм к одному адресу B; все исходящие датаграммы B идут в него, все
 входящие приходят из него, а адрес пакета до B кодирует протокол A.
 - *Shadowsocks-UDP как B:* `SsUdp` держит `Box<dyn PacketStream>` из `ServerEndpoint::udp` вместо `UdpSocket`; шифрование и
-  заголовок адреса не меняются. Если A не умеет UDP, ошибка — только у UDP-потока (с хопом), TCP работает.
+  заголовок адреса не меняются; приёмный буфер потока один на поток, без аллокации на пакет. Если A не умеет UDP, ошибка — только у UDP-потока (с хопом), TCP работает.
 - *Hysteria 2 как B:* `ChainUdpSocket` реализует `quinn::AsyncUdpSocket` поверх `Box<dyn PacketStream>` (очередь
   отправки 32, приёма 64 датаграммы; две задачи, прерываемые при drop). `Transmit.destination` игнорируется; пир у
   quinn виртуальный (IP-литерал B, иначе зарезервированный `240.0.0.1:port`), и он же отдаётся как `RecvMeta.addr`;
-  SNI и проверка сертификата идут по `server`. GSO, GRO и ECN выключены. Salamander ложится поверх без изменений.
+  SNI и проверка сертификата идут по `server`. GSO, GRO и ECN выключены. Salamander ложится поверх без изменений (его восемь байт соли входят в требуемый размер).
+  Закрытие: drop сокета прерывает обе задачи и закрывает поток у A; ошибка отправки или приёма у A — смерть канала:
+  `try_send` и `poll_recv` дают `BrokenPipe`, драйвер quinn завершается, соединение закрывается.
 - *MTU:* QUIC B стартует с `initial_mtu = min_mtu = 1200`, поиск MTU выключен. Если `PacketStream::max_payload()` у A
-  меньше 1200 — ошибка `chain: hop … cannot carry QUIC packets`, B не стартует. Если A несёт датаграммы по TCP
-  (VLESS, VMess, Trojan, TrustTunnel), QUIC идёт поверх TCP-канала, возможна потеря скорости: один `warn` на сборку.
+  меньше 1200 (1208 с Salamander) — ошибка `chain: hop "a": chain: hop cannot carry QUIC packets (max m < 1200)`, B не
+  стартует. Лимит есть у звена на настоящем UDP (Shadowsocks: 1452 минус соль, тег и адрес); Hysteria 2 как A
+  фрагментирует сам и лимита не объявляет. Если A несёт датаграммы по TCP
+  (VLESS, VMess, Trojan, TrustTunnel, в том числе дальше по цепочке), QUIC идёт поверх TCP-канала, возможна потеря
+  скорости: один `warn` на сборку (`hysteria2 over tcp-based detour …`).
 - *Валидация:* Hysteria 2 с `detour` на A, который не умеет UDP (`socks`, `naive`; для балансировщика — любой такой
-  участник, для цепочки — любое такое звено), — ошибка конфига `detour target Y cannot carry UDP (needed by
-  hysteria2)`; port hopping с `detour` — ошибка. Во время работы (`A.connect_udp` вернул ошибку) — ошибка с хопом
+  участник, для цепочки — любое такое звено), — ошибка конфига `outbound X: detour target Y cannot carry UDP`
+  (для ссылки-`link` на Hysteria 2 то же). Port hopping в Hysteria 2 не реализован, поэтому его нет и с `detour`. Во время работы (`A.connect_udp` вернул ошибку) — ошибка с хопом
   и штатный backoff повторного подключения Hysteria 2 без fallback на direct. Смерть A закрывает QUIC-соединение;
   следующее соединение подключается заново через A.
 - `Outbound::udp_capable()` (по умолчанию `true`; `false` у SOCKS5 и NaiveProxy; у балансировщика — все участники) —
   защита для outbound-ов, собранных без проверки конфига; статически то же даёт `OutboundConfig::udp_capable`.
-- **Состояние.** Реализованы TCP, проверка конфига и `udp_capable`. Hysteria 2 с `detour` и Shadowsocks-UDP за `detour`
-  пока дают `Unsupported`.
 
 ---
 
