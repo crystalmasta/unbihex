@@ -356,6 +356,7 @@ fn endpoint(port: u16) -> ServerEndpoint {
         host: "127.0.0.1".into(),
         port,
         addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))],
+        via: None,
     }
 }
 
@@ -960,6 +961,7 @@ async fn vmess_against_xray() {
             for security in ["aes-128-gcm", "chacha20-poly1305", "auto", "none", "zero"] {
                 let cfg = VmessConfig {
                     tag: "vm".into(),
+                    detour: None,
                     grpc: None,
                     server: "127.0.0.1".into(),
                     port,
@@ -986,6 +988,7 @@ async fn vmess_against_xray() {
                     host: "127.0.0.1".into(),
                     port,
                     addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))],
+                    via: None,
                 };
                 let ob = VmessOutbound::new(&cfg, server, Arc::new(SocketFactory::new(None, None)))
                     .unwrap()
@@ -1072,6 +1075,7 @@ async fn vless_websocket_against_xray() {
             let _xray = start_xray(&bin, config).await;
             let cfg = VlessConfig {
                 tag: "vless-ws".into(),
+                detour: None,
                 grpc: None,
                 server: "127.0.0.1".into(),
                 port,
@@ -1222,6 +1226,7 @@ async fn trojan_against_xray() {
         .await;
         let cfg = TrojanConfig {
             tag: "trojan".into(),
+            detour: None,
             grpc: None,
             server: "127.0.0.1".into(),
             port,

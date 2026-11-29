@@ -421,6 +421,98 @@ impl OutboundConfig {
         }
     }
 
+    /// The tag of the outbound this one is reached through (SPEC §11.19).
+    pub fn detour(&self) -> Option<&str> {
+        match self {
+            OutboundConfig::Vless(c) => c.detour.as_deref(),
+            OutboundConfig::Hysteria2(c) => c.detour.as_deref(),
+            OutboundConfig::Vmess(c) => c.detour.as_deref(),
+            OutboundConfig::Trojan(c) => c.detour.as_deref(),
+            OutboundConfig::Trusttunnel(c) => c.detour.as_deref(),
+            OutboundConfig::Naive(c) => c.detour.as_deref(),
+            OutboundConfig::Shadowsocks(c) => c.detour.as_deref(),
+            OutboundConfig::Socks(c) => c.detour.as_deref(),
+            OutboundConfig::Link(c) => c.detour.as_deref(),
+            OutboundConfig::Balancer(_) | OutboundConfig::Direct(_) | OutboundConfig::Block(_) => None,
+        }
+    }
+
+    /// Sets the detour of an outbound that can have one; others are left as they are.
+    pub(crate) fn set_detour(&mut self, tag: Option<String>) {
+        match self {
+            OutboundConfig::Vless(c) => c.detour = tag,
+            OutboundConfig::Hysteria2(c) => c.detour = tag,
+            OutboundConfig::Vmess(c) => c.detour = tag,
+            OutboundConfig::Trojan(c) => c.detour = tag,
+            OutboundConfig::Trusttunnel(c) => c.detour = tag,
+            OutboundConfig::Naive(c) => c.detour = tag,
+            OutboundConfig::Shadowsocks(c) => c.detour = tag,
+            OutboundConfig::Socks(c) => c.detour = tag,
+            OutboundConfig::Link(c) => c.detour = tag,
+            OutboundConfig::Balancer(_) | OutboundConfig::Direct(_) | OutboundConfig::Block(_) => {}
+        }
+    }
+
+    /// The ClientHello fragmentation of this outbound itself (not of a link's).
+    fn fragment_slot(&mut self) -> Option<&mut Option<crate::outbound::fragment::FragmentConfig>> {
+        match self {
+            OutboundConfig::Vless(c) => Some(&mut c.fragment),
+            OutboundConfig::Vmess(c) => Some(&mut c.fragment),
+            OutboundConfig::Trojan(c) => Some(&mut c.fragment),
+            OutboundConfig::Trusttunnel(c) => Some(&mut c.fragment),
+            _ => None,
+        }
+    }
+
+    /// Whether this outbound fragments its ClientHello.
+    pub(crate) fn has_fragment(&self) -> bool {
+        match self {
+            OutboundConfig::Vless(c) => c.fragment.is_some(),
+            OutboundConfig::Vmess(c) => c.fragment.is_some(),
+            OutboundConfig::Trojan(c) => c.fragment.is_some(),
+            OutboundConfig::Trusttunnel(c) => c.fragment.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Drops the ClientHello fragmentation.
+    pub(crate) fn clear_fragment(&mut self) {
+        if let Some(f) = self.fragment_slot() {
+            *f = None;
+        }
+    }
+
+    /// Whether UDP can pass through this outbound, from the config alone
+    /// (SPEC §11.19): by its type, and for a chained one also by every server in
+    /// front of it. A balancer counts when all its members do. `all` is the whole
+    /// list, to find what `detour` and the members name.
+    pub fn udp_capable(&self, all: &[OutboundConfig]) -> bool {
+        self.udp_capable_at(all, 0)
+    }
+
+    fn udp_capable_at(&self, all: &[OutboundConfig], depth: usize) -> bool {
+        // A config that was not validated may loop; a real chain is shorter.
+        if depth > crate::outbound::MAX_CHAIN + 1 {
+            return false;
+        }
+        let find = |tag: &str| all.iter().find(|o| o.tag() == tag);
+        let own = match self {
+            OutboundConfig::Socks(_) | OutboundConfig::Naive(_) | OutboundConfig::Block(_) => false,
+            OutboundConfig::Balancer(b) => {
+                return !b.outbounds.is_empty()
+                    && b.outbounds
+                        .iter()
+                        .all(|m| find(m).is_some_and(|o| o.udp_capable_at(all, depth + 1)));
+            }
+            OutboundConfig::Link(l) => crate::link::parse_link(l.url.expose(), &l.tag)
+                .is_ok_and(|p| p.udp_capable_at(all, depth + 1)),
+            _ => true,
+        };
+        own && self
+            .detour()
+            .is_none_or(|d| find(d).is_some_and(|o| o.udp_capable_at(all, depth + 1)))
+    }
+
     /// The proxy server host and port, if this outbound talks to a remote server.
     pub fn server(&self) -> Option<(&str, u16)> {
         match self {
@@ -496,6 +588,9 @@ fn default_probe_timeout() -> u64 {
 pub struct VmessConfig {
     /// Outbound tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// Server host name or IP.
     pub server: String,
     /// Server port.
@@ -554,6 +649,9 @@ impl VmessConfig {
 pub struct TrojanConfig {
     /// Outbound tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// Server host name or IP.
     pub server: String,
     /// Server port.
@@ -643,6 +741,9 @@ impl TrojanConfig {
 pub struct TrustTunnelConfig {
     /// Outbound tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// Endpoint addresses as `host:port`, tried in order.
     pub addresses: Vec<String>,
     /// The name the endpoint's certificate is checked against; also the SNI
@@ -721,6 +822,9 @@ impl TrustTunnelConfig {
 pub struct NaiveConfig {
     /// Outbound tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// Server host name or IP.
     pub server: String,
     /// Server port.
@@ -799,6 +903,9 @@ pub(crate) fn split_host_port(s: &str) -> Option<(&str, u16)> {
 pub struct Hysteria2Config {
     /// Routing tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// Server host or IP, without IPv6 brackets.
     pub server: String,
     /// UDP port.
@@ -865,6 +972,9 @@ pub struct TagOnly {
 pub struct VlessConfig {
     /// Outbound tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// Server host name or IP.
     pub server: String,
     /// Server port.
@@ -1091,6 +1201,9 @@ pub struct TlsConfig {
 pub struct ShadowsocksConfig {
     /// Outbound tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// Server host name or IP.
     pub server: String,
     /// Server port.
@@ -1107,6 +1220,9 @@ pub struct ShadowsocksConfig {
 pub struct SocksOutboundConfig {
     /// Outbound tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// Server host name or IP.
     pub server: String,
     /// Server port.
@@ -1125,6 +1241,9 @@ pub struct SocksOutboundConfig {
 pub struct LinkConfig {
     /// Outbound tag.
     pub tag: String,
+    /// Tag of another outbound this server is reached through (SPEC §11.19).
+    #[serde(default)]
+    pub detour: Option<String>,
     /// The link.
     pub url: Secret,
     /// Allow a `vless://` link without TLS (see [`VlessConfig::allow_plaintext`]).
@@ -1633,6 +1752,7 @@ impl Config {
             outbounds: vec![
                 OutboundConfig::Link(LinkConfig {
                     tag: "proxy".into(),
+                    detour: None,
                     url: Secret(url.to_string()),
                     allow_plaintext: false,
                     fragment: None,
@@ -1848,6 +1968,8 @@ impl Config {
                 )));
             }
         }
+        // After the balancers' own checks: chains, cycles and their depth (SPEC §11.19).
+        crate::outbound::build_order(&self.outbounds)?;
         if let Some(f) = &self.route.final_outbound
             && !out_tags.contains(f.as_str())
         {
@@ -1888,6 +2010,120 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `socks` outbounds with the given `(tag, detour)`: the smallest servers that can chain.
+    fn chain_config(servers: &[(&str, Option<&str>)], extra: &str) -> Result<Config> {
+        let obs: Vec<String> = servers
+            .iter()
+            .map(|(tag, detour)| {
+                let d = detour.map_or(String::new(), |d| format!(r#","detour":"{d}""#));
+                format!(r#"{{"type":"socks","tag":"{tag}","server":"192.0.2.1","port":1080{d}}}"#)
+            })
+            .collect();
+        let sep = if extra.is_empty() { "" } else { "," };
+        Config::from_json(&format!(
+            r#"{{"outbounds":[{}{sep}{extra}],"route":{{"final":"{}"}}}}"#,
+            obs.join(","),
+            servers[0].0
+        ))
+    }
+
+    #[test]
+    fn a_detour_chain_is_checked() {
+        let err = |servers: &[(&str, Option<&str>)], extra: &str| {
+            chain_config(servers, extra).unwrap_err().to_string()
+        };
+        // Up to 3 servers.
+        chain_config(&[("a", None), ("b", Some("a")), ("c", Some("b"))], "").unwrap();
+        // The order in the list does not matter.
+        chain_config(&[("c", Some("b")), ("b", Some("a")), ("a", None)], "").unwrap();
+        assert!(
+            err(&[("a", None), ("b", Some("a")), ("c", Some("b")), ("d", Some("c"))], "")
+                .contains("outbound d: chain longer than 3")
+        );
+        assert!(err(&[("a", Some("nope"))], "").contains(r#"outbound a: detour "nope" not found"#));
+        assert!(err(&[("a", Some("a"))], "").contains("cycle"));
+        assert!(err(&[("a", Some("b")), ("b", Some("a"))], "").contains("cycle"));
+        assert!(err(&[("a", Some("b")), ("b", Some("c")), ("c", Some("a"))], "").contains("cycle"));
+        // direct and block are not hops.
+        for kind in ["direct", "block"] {
+            let e = err(&[("a", Some("t"))], &format!(r#"{{"type":"{kind}","tag":"t"}}"#));
+            assert!(e.contains("direct or block"), "{kind}: {e}");
+        }
+        // A balancer has no detour of its own, nor do direct and block.
+        for extra in [
+            r#"{"type":"balancer","tag":"g","outbounds":["a"],"detour":"a"}"#,
+            r#"{"type":"direct","tag":"g","detour":"a"}"#,
+            r#"{"type":"block","tag":"g","detour":"a"}"#,
+        ] {
+            assert!(err(&[("a", None)], extra).contains("unknown field"), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_detour_through_a_balancer_is_checked() {
+        let group = r#"{"type":"balancer","tag":"g","outbounds":["a1","a2"]}"#;
+        // A behind a group: allowed.
+        chain_config(&[("a1", None), ("a2", None), ("b", Some("g"))], group).unwrap();
+        // A member behind its own group is a cycle.
+        let e = chain_config(&[("a1", None), ("a2", Some("g"))], group).unwrap_err().to_string();
+        assert!(e.contains("cycle"), "{e}");
+        // The worst member sets the depth: g -> b3 (3 servers deep) -> x is 4.
+        let deep = r#"{"type":"balancer","tag":"g","outbounds":["a1","b3"]}"#;
+        let e = chain_config(
+            &[("a1", None), ("b2", Some("a1")), ("b3", Some("b2")), ("x", Some("g"))],
+            deep,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("outbound x: chain longer than 3"), "{e}");
+    }
+
+    #[test]
+    fn udp_capability_follows_the_chain() {
+        let c = chain_config(
+            &[("a", None), ("b", Some("a")), ("n", None), ("c", Some("n"))],
+            r#"{"type":"vless","tag":"v","server":"192.0.2.2","port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","allow_plaintext":true,"detour":"n"},
+               {"type":"naive","tag":"nv","server":"192.0.2.3","port":443,"username":"u","password":"p"},
+               {"type":"balancer","tag":"g1","outbounds":["a","b"]},
+               {"type":"balancer","tag":"g2","outbounds":["a","nv"]}"#,
+        );
+        let c = c.unwrap();
+        let capable = |tag: &str| c.outbounds.iter().find(|o| o.tag() == tag).unwrap().udp_capable(&c.outbounds);
+        // `socks` and `naive` cannot carry UDP, so neither can what goes through them.
+        assert!(!capable("a") && !capable("n") && !capable("nv"));
+        assert!(!capable("b") && !capable("c") && !capable("v"));
+        // A balancer needs every member.
+        assert!(!capable("g1") && !capable("g2"));
+        // VLESS, VMess, Trojan, Shadowsocks, Hysteria 2 and TrustTunnel can.
+        let u = Config::from_json(
+            r#"{"outbounds":[
+                {"type":"vless","tag":"v","server":"192.0.2.2","port":443,"uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","allow_plaintext":true},
+                {"type":"shadowsocks","tag":"s","server":"192.0.2.2","port":443,"method":"chacha20-ietf-poly1305","password":"p","detour":"v"},
+                {"type":"direct","tag":"d"}]}"#,
+        )
+        .unwrap();
+        assert!(u.outbounds.iter().take(2).all(|o| o.udp_capable(&u.outbounds)));
+        // A link counts by what it holds; one that does not parse counts for nothing.
+        let link = |url: &str| -> OutboundConfig {
+            serde_json::from_value(serde_json::json!({"type":"link","tag":"l","url":url})).unwrap()
+        };
+        assert!(link("ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@192.0.2.1:8388#l").udp_capable(&[]));
+        assert!(!link("naive+https://u:p@n.example#n").udp_capable(&[]));
+        assert!(!link("garbage").udp_capable(&[]));
+    }
+
+    #[test]
+    fn a_chained_server_drops_its_fragment() {
+        let f = r#"{"length":"10-100","interval":"10-20"}"#;
+        let mut o: OutboundConfig = serde_json::from_str(&format!(
+            r#"{{"type":"trojan","tag":"t","server":"h.example","port":443,"password":"p","fragment":{f}}}"#
+        ))
+        .unwrap();
+        assert!(o.has_fragment());
+        o.clear_fragment();
+        assert!(!o.has_fragment());
+    }
 
     #[test]
     fn a_link_can_turn_the_udp_mux_off() {

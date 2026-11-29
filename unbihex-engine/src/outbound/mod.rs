@@ -25,10 +25,12 @@ pub mod ws;
 pub mod xhttp;
 pub mod xudp;
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::address::{Address, TargetAddr};
 use crate::config::OutboundConfig;
 use crate::dns::Resolver;
 use crate::error::{Error, Result};
@@ -63,6 +65,11 @@ pub trait Outbound: Send + Sync {
     /// plain stream path (a server that does not implement the multiplexer).
     fn udp_retry_legacy(&self) -> bool {
         false
+    }
+    /// Whether this outbound can open a UDP flow (SPEC §11.19): a defence for
+    /// outbounds built without config validation. `false` for SOCKS5 and Naive.
+    fn udp_capable(&self) -> bool {
+        true
     }
     /// The remote proxy server, if any (used to keep its traffic off the TUN).
     fn server(&self) -> Option<&ServerEndpoint> {
@@ -159,56 +166,204 @@ pub struct OutboundContext {
     pub fakeip: Option<Arc<crate::dns::fakeip::FakeIpPool>>,
 }
 
-/// A remote proxy server whose addresses were resolved once at startup.
+/// A remote proxy server: addresses resolved once at startup, or a hop reached
+/// through another outbound (SPEC §11.19).
 #[derive(Clone, Debug)]
 pub struct ServerEndpoint {
     /// Host name or IP as configured.
     pub host: String,
     /// Port.
     pub port: u16,
-    /// Resolved addresses, tried in order.
+    /// Resolved addresses, tried in order. Empty for a chained server: it is
+    /// never dialed directly and never resolved locally.
     pub addrs: Vec<SocketAddr>,
+    /// The outbound this server is reached through (`detour`), if any.
+    pub via: Option<Via>,
+}
+
+/// The outbound a [`ServerEndpoint`] is reached through, with the session that
+/// asks it for a stream to the endpoint.
+#[derive(Clone)]
+pub struct Via {
+    outbound: Arc<dyn Outbound>,
+    /// The synthetic TCP session to the endpoint, built once so that a connect
+    /// allocates nothing. A name stays a name: the hop in front resolves it.
+    session: Arc<Session>,
+}
+
+impl std::fmt::Debug for Via {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Via").field(&self.outbound.tag()).finish()
+    }
+}
+
+impl Via {
+    /// The outbound in front of this hop.
+    pub fn outbound(&self) -> &Arc<dyn Outbound> {
+        &self.outbound
+    }
+
+    /// A TCP stream to the endpoint through the hop in front. There is no other
+    /// way: a failure is reported, never answered by dialing the endpoint.
+    async fn connect_tcp(&self) -> Result<BoxStream> {
+        self.outbound
+            .connect_tcp(&self.session)
+            .await
+            .map_err(|e| e.in_hop(self.outbound.tag()))
+    }
 }
 
 const PER_ADDR_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Builds every outbound of `configs`, in order: balancers after the outbounds
-/// they group. Errors name the outbound.
+/// The most servers one connection may pass through (SPEC §11.19).
+pub const MAX_CHAIN: usize = 3;
+
+/// Builds every outbound of `configs`, what each needs first (see [`build_order`]).
+/// The result keeps the order of `configs`. Errors name the outbound.
 pub async fn build_outbounds(
     configs: &[OutboundConfig],
     ctx: &OutboundContext,
 ) -> Result<Vec<Arc<dyn Outbound>>> {
+    let order = build_order(configs)?;
     let in_balancer = |tag: &str| {
         configs
             .iter()
             .any(|c| matches!(c, OutboundConfig::Balancer(b) if b.outbounds.iter().any(|m| m == tag)))
     };
-    let mut built: Vec<Option<Arc<dyn Outbound>>> = Vec::with_capacity(configs.len());
-    for oc in configs {
-        built.push(match oc {
-            OutboundConfig::Balancer(_) => None,
-            _ => match build_outbound(oc, ctx).await {
-                Ok(o) => Some(o),
-                // One server of a group that cannot be built (its name does not
-                // resolve) must not take the others down: the balancer goes without it.
-                Err(e) if in_balancer(oc.tag()) => {
-                    tracing::warn!("outbound {} left out of its balancer: {e}", oc.tag());
-                    None
+    let mut built: HashMap<String, Arc<dyn Outbound>> = HashMap::with_capacity(configs.len());
+    for i in order {
+        let oc = &configs[i];
+        if let OutboundConfig::Balancer(c) = oc {
+            let members: Vec<Arc<dyn Outbound>> = c
+                .outbounds
+                .iter()
+                .filter_map(|tag| built.get(tag).cloned())
+                .collect();
+            built.insert(
+                c.tag.clone(),
+                Arc::new(balancer::BalancerOutbound::new(c, members)?),
+            );
+            continue;
+        }
+        match build_outbound_with(oc, ctx, &built).await {
+            Ok(o) => {
+                built.insert(oc.tag().to_string(), o);
+            }
+            // One server of a group that cannot be built (its name does not
+            // resolve, the server it goes through is missing) must not take the
+            // others down: the balancer goes without it.
+            Err(e) if in_balancer(oc.tag()) => {
+                tracing::warn!("outbound {} left out of its balancer: {e}", oc.tag());
+            }
+            Err(e) => return Err(Error::config(format!("outbound {}: {e}", oc.tag()))),
+        }
+    }
+    Ok(configs
+        .iter()
+        .filter_map(|c| built.get(c.tag()).cloned())
+        .collect())
+}
+
+/// An order to build `configs` in: what an outbound needs (the server it goes
+/// through, the members of a balancer) comes before it; otherwise the config
+/// order stays. Returns indexes into `configs`.
+///
+/// Refuses what a chain (SPEC §11.19) must not be: a `detour` to an unknown tag,
+/// to `direct` or `block`, a cycle (also through a balancer), and more than
+/// [`MAX_CHAIN`] servers in a row. Unknown balancer members are not checked here.
+pub fn build_order(configs: &[OutboundConfig]) -> Result<Vec<usize>> {
+    let mut by_tag: HashMap<&str, usize> = HashMap::with_capacity(configs.len());
+    for (i, c) in configs.iter().enumerate() {
+        by_tag.entry(c.tag()).or_insert(i);
+    }
+    // What `i` needs built first.
+    let deps = |i: usize| -> Result<Vec<usize>> {
+        let oc = &configs[i];
+        let mut out = Vec::new();
+        if let Some(d) = oc.detour() {
+            let Some(&j) = by_tag.get(d) else {
+                return Err(Error::config(format!(
+                    "outbound {}: detour {d:?} not found",
+                    oc.tag()
+                )));
+            };
+            if matches!(configs[j], OutboundConfig::Direct(_) | OutboundConfig::Block(_)) {
+                return Err(Error::config(format!(
+                    "outbound {}: detour {d:?} is a direct or block outbound",
+                    oc.tag()
+                )));
+            }
+            out.push(j);
+        }
+        if let OutboundConfig::Balancer(b) = oc {
+            out.extend(b.outbounds.iter().filter_map(|m| by_tag.get(m.as_str()).copied()));
+        }
+        Ok(out)
+    };
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        New,
+        Open,
+        Done,
+    }
+    // Depth-first with an explicit stack: a hostile config may chain thousands of
+    // outbounds, and the thread stack is not ours to spend.
+    let mut mark = vec![Mark::New; configs.len()];
+    let mut order = Vec::with_capacity(configs.len());
+    for root in 0..configs.len() {
+        if mark[root] != Mark::New {
+            continue;
+        }
+        mark[root] = Mark::Open;
+        let mut stack = vec![(root, deps(root)?.into_iter())];
+        while let Some((node, rest)) = stack.last_mut() {
+            let node = *node;
+            match rest.next() {
+                Some(d) => match mark[d] {
+                    Mark::New => {
+                        mark[d] = Mark::Open;
+                        stack.push((d, deps(d)?.into_iter()));
+                    }
+                    Mark::Open => {
+                        return Err(Error::config(format!(
+                            "outbound {}: detour cycle through {:?}",
+                            configs[node].tag(),
+                            configs[d].tag()
+                        )));
+                    }
+                    Mark::Done => {}
+                },
+                None => {
+                    mark[node] = Mark::Done;
+                    order.push(node);
+                    stack.pop();
                 }
-                Err(e) => return Err(Error::config(format!("outbound {}: {e}", oc.tag()))),
-            },
-        });
+            }
+        }
     }
-    for (i, oc) in configs.iter().enumerate() {
-        let OutboundConfig::Balancer(c) = oc else { continue };
-        let members: Vec<Arc<dyn Outbound>> = c
-            .outbounds
-            .iter()
-            .filter_map(|tag| built.iter().flatten().find(|o| o.tag() == tag).cloned())
-            .collect();
-        built[i] = Some(Arc::new(balancer::BalancerOutbound::new(c, members)?));
+    // Servers in a row; what a node needs comes earlier in `order`, so it is counted.
+    let mut depth = vec![0usize; configs.len()];
+    for &i in &order {
+        let oc = &configs[i];
+        depth[i] = match oc {
+            OutboundConfig::Direct(_) | OutboundConfig::Block(_) => 0,
+            OutboundConfig::Balancer(b) => b
+                .outbounds
+                .iter()
+                .filter_map(|m| by_tag.get(m.as_str()))
+                .map(|&j| depth[j])
+                .max()
+                .unwrap_or(0),
+            _ => 1 + oc.detour().and_then(|d| by_tag.get(d)).map_or(0, |&j| depth[j]),
+        };
+        if depth[i] > MAX_CHAIN {
+            return Err(Error::config(format!(
+                "outbound {}: chain longer than {MAX_CHAIN}",
+                oc.tag()
+            )));
+        }
     }
-    Ok(built.into_iter().flatten().collect())
+    Ok(order)
 }
 
 impl ServerEndpoint {
@@ -225,12 +380,39 @@ impl ServerEndpoint {
                 .into_iter()
                 .map(|ip| SocketAddr::new(ip, port))
                 .collect(),
+            via: None,
         })
     }
 
-    /// Connects to the first reachable address.
-    pub async fn connect(&self, sockets: &SocketFactory) -> Result<tokio::net::TcpStream> {
-        connect_any(sockets, &self.addrs).await
+    /// A server reached through `via` (SPEC §11.19): `via` gets its name as it is
+    /// (a name stays a name, an IP stays an IP). It is never resolved or dialed
+    /// here, so no socket of this device ever meets it.
+    pub fn chained(host: &str, port: u16, via: Arc<dyn Outbound>) -> Result<ServerEndpoint> {
+        let session = Session {
+            network: crate::session::Network::Tcp,
+            source: None,
+            target: TargetAddr::new(Address::parse_host(host)?, port),
+            inbound_tag: String::new(),
+            sniffed: None,
+        };
+        Ok(ServerEndpoint {
+            host: host.to_string(),
+            port,
+            addrs: Vec::new(),
+            via: Some(Via {
+                outbound: via,
+                session: Arc::new(session),
+            }),
+        })
+    }
+
+    /// Opens a stream to the server: to the first reachable address or, for a
+    /// chained server, through the outbound in front of it. Never both.
+    pub async fn connect(&self, sockets: &SocketFactory) -> Result<BoxStream> {
+        match &self.via {
+            Some(via) => via.connect_tcp().await,
+            None => Ok(Box::new(connect_any(sockets, &self.addrs).await?)),
+        }
     }
 }
 
@@ -251,42 +433,106 @@ pub async fn connect_any(
 }
 
 /// Builds an outbound from its config, resolving server names on the way.
-/// A balancer needs its members: see [`build_outbounds`].
+/// A balancer needs its members and a server with a `detour` the outbound it
+/// goes through: see [`build_outbounds`].
 pub async fn build_outbound(
     cfg: &OutboundConfig,
     ctx: &OutboundContext,
 ) -> Result<Arc<dyn Outbound>> {
+    build_outbound_with(cfg, ctx, &HashMap::new()).await
+}
+
+/// [`build_outbound`] with the outbounds built so far, by tag: where a `detour`
+/// finds its target.
+pub async fn build_outbound_with(
+    cfg: &OutboundConfig,
+    ctx: &OutboundContext,
+    built: &HashMap<String, Arc<dyn Outbound>>,
+) -> Result<Arc<dyn Outbound>> {
+    if let OutboundConfig::Link(c) = cfg {
+        let mut parsed = crate::link::parse_link(c.url.expose(), &c.tag)?;
+        if let Some(fp) = c.fingerprint.as_deref().filter(|f| !f.trim().is_empty()) {
+            fingerprint::Fingerprint::from_name(Some(fp))?;
+            force_fingerprint(&mut parsed, fp);
+        }
+        add_trusted_sha256(&mut parsed, &c.trusted_sha256)?;
+        apply_link_settings(&mut parsed, c);
+        parsed.set_detour(c.detour.clone());
+        return Box::pin(build_outbound_with(&parsed, ctx, built)).await;
+    }
+    // A chained server is reached through the outbound in front of it, never directly.
+    let via = match cfg.detour() {
+        None => None,
+        Some(tag) => Some(built.get(tag).cloned().ok_or_else(|| {
+            Error::config(format!("detour {tag:?} is not built (unknown, or it failed)"))
+        })?),
+    };
+    // The ClientHello of a chained server travels inside the stream of the hop in
+    // front: fragmenting it would hide nothing.
+    let unfragmented;
+    let mut cfg = cfg;
+    if via.is_some() && cfg.has_fragment() {
+        tracing::warn!("outbound {}: fragment ignored, the server is chained", cfg.tag());
+        unfragmented = {
+            let mut c = cfg.clone();
+            c.clear_fragment();
+            c
+        };
+        cfg = &unfragmented;
+    }
+    let server = |host: &str, port: u16| {
+        let host = host.to_string();
+        let via = via.clone();
+        let resolver = ctx.server_resolver.clone();
+        async move {
+            match via {
+                Some(via) => ServerEndpoint::chained(&host, port, via),
+                None => ServerEndpoint::resolve(&host, port, &resolver).await,
+            }
+        }
+    };
     Ok(match cfg {
         OutboundConfig::Direct(c) => Arc::new(direct::DirectOutbound::new(&c.tag, ctx.clone())),
         OutboundConfig::Block(c) => Arc::new(block::BlockOutbound::new(&c.tag)),
         OutboundConfig::Vless(c) => {
-            let server = ServerEndpoint::resolve(&c.server, c.port, &ctx.server_resolver).await?;
+            let server = server(&c.server, c.port).await?;
             Arc::new(vless::VlessOutbound::new(c, server, ctx.sockets.clone())?)
         }
         // By dubr1k (github.com/dubr1k), PR #33.
         OutboundConfig::Hysteria2(c) => {
+            if via.is_some() {
+                // Runs over the UDP flow of the hop in front (SPEC §11.19): not built yet.
+                return Err(Error::Unsupported("hysteria2 behind a detour".into()));
+            }
             let server = ServerEndpoint::resolve(&c.server, c.port, &ctx.server_resolver).await?;
             Arc::new(hysteria2::Hysteria2Outbound::new(c, server, ctx.sockets.clone())?)
         }
         OutboundConfig::Vmess(c) => {
-            let server = ServerEndpoint::resolve(&c.server, c.port, &ctx.server_resolver).await?;
+            let server = server(&c.server, c.port).await?;
             Arc::new(vmess::VmessOutbound::new(c, server, ctx.sockets.clone())?)
         }
         OutboundConfig::Trojan(c) => {
-            let server = ServerEndpoint::resolve(&c.server, c.port, &ctx.server_resolver).await?;
+            let server = server(&c.server, c.port).await?;
             Arc::new(trojan::TrojanOutbound::new(c, server, ctx.sockets.clone())?)
         }
         OutboundConfig::Trusttunnel(c) => {
             c.validate()?;
-            let server = trusttunnel::resolve(c, &ctx.server_resolver).await?;
+            let server = match via {
+                // The first address only: the others are for dialing directly.
+                Some(via) => {
+                    let (host, port) = trusttunnel::first_endpoint(c)?;
+                    ServerEndpoint::chained(host, port, via)?
+                }
+                None => trusttunnel::resolve(c, &ctx.server_resolver).await?,
+            };
             Arc::new(trusttunnel::TrustTunnelOutbound::new(c, server, ctx.sockets.clone())?)
         }
         OutboundConfig::Naive(c) => {
-            let server = ServerEndpoint::resolve(&c.server, c.port, &ctx.server_resolver).await?;
+            let server = server(&c.server, c.port).await?;
             Arc::new(naive::NaiveOutbound::new(c, server, ctx.sockets.clone())?)
         }
         OutboundConfig::Shadowsocks(c) => {
-            let server = ServerEndpoint::resolve(&c.server, c.port, &ctx.server_resolver).await?;
+            let server = server(&c.server, c.port).await?;
             Arc::new(shadowsocks::ShadowsocksOutbound::new(
                 c,
                 server,
@@ -294,7 +540,7 @@ pub async fn build_outbound(
             )?)
         }
         OutboundConfig::Socks(c) => {
-            let server = ServerEndpoint::resolve(&c.server, c.port, &ctx.server_resolver).await?;
+            let server = server(&c.server, c.port).await?;
             Arc::new(socks::SocksOutbound::new(c, server, ctx.sockets.clone()))
         }
         OutboundConfig::Balancer(c) => {
@@ -303,16 +549,7 @@ pub async fn build_outbound(
                 c.tag
             )));
         }
-        OutboundConfig::Link(c) => {
-            let mut parsed = crate::link::parse_link(c.url.expose(), &c.tag)?;
-            if let Some(fp) = c.fingerprint.as_deref().filter(|f| !f.trim().is_empty()) {
-                fingerprint::Fingerprint::from_name(Some(fp))?;
-                force_fingerprint(&mut parsed, fp);
-            }
-            add_trusted_sha256(&mut parsed, &c.trusted_sha256)?;
-            apply_link_settings(&mut parsed, c);
-            return Box::pin(build_outbound(&parsed, ctx)).await;
-        }
+        OutboundConfig::Link(_) => return Err(Error::config("a link inside a link")),
     })
 }
 
@@ -344,6 +581,263 @@ fn apply_link_settings(parsed: &mut OutboundConfig, c: &crate::config::LinkConfi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hop that records what it is asked for and answers with an in-memory stream.
+    struct Hop {
+        tag: &'static str,
+        asked: parking_lot::Mutex<Vec<TargetAddr>>,
+        fail: bool,
+    }
+
+    impl Hop {
+        fn new(tag: &'static str, fail: bool) -> Arc<Hop> {
+            Arc::new(Hop { tag, asked: Default::default(), fail })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Outbound for Hop {
+        fn tag(&self) -> &str {
+            self.tag
+        }
+        async fn connect_tcp(&self, sess: &Session) -> Result<BoxStream> {
+            self.asked.lock().push(sess.target.clone());
+            if self.fail {
+                return Err(Error::protocol("boom"));
+            }
+            Ok(Box::new(tokio::io::duplex(64).0))
+        }
+        async fn connect_udp(&self, _sess: &Session) -> Result<Box<dyn PacketStream>> {
+            Err(Error::Unsupported("udp".into()))
+        }
+    }
+
+    /// A socket factory that counts the sockets it is asked to protect.
+    fn counting_sockets() -> (SocketFactory, Arc<std::sync::atomic::AtomicUsize>) {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = n.clone();
+        let protect: crate::net::socket::ProtectFn = Arc::new(move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        });
+        (SocketFactory::new(None, Some(protect)), n)
+    }
+
+    #[tokio::test]
+    async fn a_chained_server_goes_through_its_hop_as_a_name() {
+        let hop = Hop::new("a", false);
+        let (sockets, protected) = counting_sockets();
+        let b = ServerEndpoint::chained("B.Example", 8443, hop.clone()).unwrap();
+        assert!(b.addrs.is_empty());
+        let _stream = b.connect(&sockets).await.unwrap();
+        {
+            let asked = hop.asked.lock();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].addr.as_domain(), Some("b.example"), "a name stays a name");
+            assert_eq!(asked[0].port, 8443);
+        }
+        assert_eq!(protected.load(std::sync::atomic::Ordering::SeqCst), 0, "no socket of our own");
+        // An IP literal stays an IP, a bracketed IPv6 one too.
+        for (host, ip) in [("192.0.2.9", "192.0.2.9"), ("[2001:db8::9]", "2001:db8::9")] {
+            let hop = Hop::new("a", false);
+            let b = ServerEndpoint::chained(host, 1, hop.clone()).unwrap();
+            b.connect(&sockets).await.unwrap();
+            assert_eq!(hop.asked.lock()[0].addr.as_ip(), Some(ip.parse().unwrap()));
+        }
+        assert!(ServerEndpoint::chained("", 1, Hop::new("a", false)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_hop_is_named_and_nothing_else_is_tried() {
+        let hop = Hop::new("a", true);
+        let (sockets, protected) = counting_sockets();
+        // Even an address that could be dialed is not: the chain has no fallback.
+        let mut b = ServerEndpoint::chained("127.0.0.1", 9, hop.clone()).unwrap();
+        b.addrs.push("127.0.0.1:9".parse().unwrap());
+        let e = b.connect(&sockets).await.err().expect("the hop failed");
+        assert!(matches!(&e, Error::Chain { hop, .. } if hop == "a"), "{e}");
+        assert!(e.to_string().contains(r#"hop "a""#) && e.to_string().contains("boom"), "{e}");
+        assert_eq!(hop.asked.lock().len(), 1, "no retry");
+        assert_eq!(protected.load(std::sync::atomic::Ordering::SeqCst), 0, "no direct dial");
+        // A hop that is already named keeps its name when a later hop passes the error on.
+        assert!(matches!(e.in_hop("b"), Error::Chain { hop, .. } if hop == "a"));
+    }
+
+    fn configs(json: serde_json::Value) -> Vec<OutboundConfig> {
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn socks(tag: &str, detour: Option<&str>) -> serde_json::Value {
+        serde_json::json!({"type":"socks","tag":tag,"server":"192.0.2.1","port":1080,"detour":detour})
+    }
+
+    fn tags(cfgs: &[OutboundConfig], order: &[usize]) -> Vec<String> {
+        order.iter().map(|&i| cfgs[i].tag().to_string()).collect()
+    }
+
+    #[test]
+    fn build_order_puts_what_an_outbound_needs_first() {
+        // B listed before the A it goes through.
+        let c = configs(serde_json::json!([socks("b", Some("a")), socks("x", None), socks("a", None)]));
+        assert_eq!(tags(&c, &build_order(&c).unwrap()), ["a", "b", "x"]);
+        // Nothing to reorder: the config order stays.
+        let c = configs(serde_json::json!([socks("a", None), socks("b", Some("a")), socks("c", None)]));
+        assert_eq!(build_order(&c).unwrap(), [0, 1, 2]);
+        // B is a member of a group: its A, then B, then the group.
+        let c = configs(serde_json::json!([
+            {"type":"balancer","tag":"g","outbounds":["b","x"]},
+            socks("x", None), socks("b", Some("a")), socks("a", None)
+        ]));
+        let order = tags(&c, &build_order(&c).unwrap());
+        let at = |t: &str| order.iter().position(|o| o == t).unwrap();
+        assert!(at("a") < at("b") && at("b") < at("g") && at("x") < at("g"), "{order:?}");
+        // A is a group: its members first, then B.
+        let c = configs(serde_json::json!([
+            socks("b", Some("g")),
+            {"type":"balancer","tag":"g","outbounds":["a1","a2"]},
+            socks("a1", None), socks("a2", None)
+        ]));
+        let order = tags(&c, &build_order(&c).unwrap());
+        let at = |t: &str| order.iter().position(|o| o == t).unwrap();
+        assert!(at("a1") < at("g") && at("a2") < at("g") && at("g") < at("b"), "{order:?}");
+        // Every outbound comes out exactly once.
+        let mut sorted = build_order(&c).unwrap();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn build_order_refuses_a_bad_chain() {
+        let bad = |json: serde_json::Value| {
+            let c = configs(json);
+            build_order(&c).unwrap_err().to_string()
+        };
+        assert!(bad(serde_json::json!([socks("a", Some("zz"))])).contains(r#"detour "zz" not found"#));
+        assert!(bad(serde_json::json!([socks("a", Some("a"))])).contains("cycle"));
+        assert!(bad(serde_json::json!([socks("a", Some("b")), socks("b", Some("c")), socks("c", Some("a"))]))
+            .contains("cycle"));
+        assert!(bad(serde_json::json!([
+            socks("a", Some("g")),
+            {"type":"balancer","tag":"g","outbounds":["a"]}
+        ]))
+        .contains("cycle"));
+        assert!(bad(serde_json::json!([socks("a", Some("d")), {"type":"direct","tag":"d"}]))
+            .contains("direct or block"));
+        let chain = |n: usize| {
+            let v: Vec<_> = (0..n)
+                .map(|i| socks(&format!("s{i}"), (i > 0).then(|| format!("s{}", i - 1)).as_deref()))
+                .collect();
+            configs(serde_json::Value::Array(v))
+        };
+        assert!(build_order(&chain(3)).is_ok());
+        assert!(build_order(&chain(4)).unwrap_err().to_string().contains("chain longer than 3"));
+        // A hostile config of thousands of links neither overflows the stack nor passes.
+        assert!(build_order(&chain(20_000)).is_err());
+        let mut ring = chain(2_000);
+        let OutboundConfig::Socks(first) = &mut ring[0] else { panic!("socks") };
+        first.detour = Some("s1999".into());
+        assert!(build_order(&ring).unwrap_err().to_string().contains("cycle"));
+    }
+
+    fn chain_ctx() -> OutboundContext {
+        let resolver = Arc::new(Resolver::System);
+        OutboundContext { sockets: Arc::default(), resolver: resolver.clone(), server_resolver: resolver, fakeip: None }
+    }
+
+    fn vless(tag: &str, server: &str, detour: Option<&str>) -> serde_json::Value {
+        serde_json::json!({"type":"vless","tag":tag,"server":server,"port":443,
+            "uuid":"b831381d-6324-4d53-ad4f-8cda48b30811","allow_plaintext":true,"detour":detour})
+    }
+
+    #[tokio::test]
+    async fn only_the_first_hop_is_dialed_and_resolved() {
+        let ctx = chain_ctx();
+        // `.invalid` never resolves: building would fail if a chained name were looked up.
+        let c = configs(serde_json::json!([
+            vless("c", "c.invalid", Some("b")),
+            vless("b", "b.invalid", Some("a")),
+            vless("a", "192.0.2.10", None),
+        ]));
+        let built = build_outbounds(&c, &ctx).await.unwrap();
+        // The order of the config is kept, whatever the build order was.
+        assert_eq!(built.iter().map(|o| o.tag()).collect::<Vec<_>>(), ["c", "b", "a"]);
+        // What the platform routes around the TUN: the addresses of A and nobody else.
+        let ips: Vec<_> = built
+            .iter()
+            .filter_map(|o| o.server())
+            .flat_map(|s| s.addrs.iter().map(|a| a.ip()))
+            .collect();
+        assert_eq!(ips, ["192.0.2.10".parse::<IpAddr>().unwrap()]);
+        for o in &built[..2] {
+            let s = o.server().unwrap();
+            assert!(s.via.is_some() && s.addrs.is_empty());
+        }
+        assert_eq!(built[0].server().unwrap().host, "c.invalid");
+    }
+
+    #[tokio::test]
+    async fn a_detour_that_was_not_built_is_an_error() {
+        let ctx = chain_ctx();
+        let c = configs(serde_json::json!([vless("b", "192.0.2.1", Some("a"))]));
+        let e = build_outbound(&c[0], &ctx).await.err().expect("no A").to_string();
+        assert!(e.contains(r#"detour "a""#), "{e}");
+        let e = build_outbounds(&c, &ctx).await.err().expect("no A").to_string();
+        assert!(e.contains("detour"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_group_goes_without_a_member_whose_hop_failed() {
+        let ctx = chain_ctx();
+        // `a` is a group member too, and it cannot be built: the group loses `a` and `b`
+        // (which goes through it), and keeps `ok`.
+        let broken = |tag: &str| serde_json::json!({"type":"link","tag":tag,"url":"garbage"});
+        let c = configs(serde_json::json!([
+            broken("a"),
+            vless("b", "192.0.2.2", Some("a")),
+            vless("ok", "192.0.2.1", None),
+            {"type":"balancer","tag":"g","outbounds":["a","b","ok"]},
+        ]));
+        let built = build_outbounds(&c, &ctx).await.unwrap();
+        let tags: Vec<_> = built.iter().map(|o| o.tag()).collect();
+        assert_eq!(tags, ["ok", "g"]);
+        // An A outside every group that fails to build fails the config.
+        let c = configs(serde_json::json!([
+            broken("a"),
+            vless("b", "192.0.2.2", Some("a")),
+            vless("ok", "192.0.2.1", None),
+            {"type":"balancer","tag":"g","outbounds":["b","ok"]},
+        ]));
+        let e = build_outbounds(&c, &ctx).await.err().expect("a failed").to_string();
+        assert!(e.contains("outbound a"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn udp_behind_a_detour_says_unsupported_for_now() {
+        let ctx = chain_ctx();
+        let hop = Hop::new("a", false);
+        let built = HashMap::from([("a".to_string(), hop.clone() as Arc<dyn Outbound>)]);
+        let hy = configs(serde_json::json!([{"type":"hysteria2","tag":"h","server":"b.invalid","port":443,
+            "password":"p","detour":"a"}]));
+        let e = build_outbound_with(&hy[0], &ctx, &built).await.err().expect("unsupported");
+        assert!(matches!(e, Error::Unsupported(_)), "{e}");
+        let ss = configs(serde_json::json!([{"type":"shadowsocks","tag":"s","server":"b.invalid","port":8388,
+            "method":"chacha20-ietf-poly1305","password":"p","detour":"a"}]));
+        let o = build_outbound_with(&ss[0], &ctx, &built).await.unwrap();
+        let sess = Session {
+            network: crate::session::Network::Udp,
+            source: None,
+            target: "192.0.2.5:53".parse().unwrap(),
+            inbound_tag: String::new(),
+            sniffed: None,
+        };
+        let e = o.connect_udp(&sess).await.err().expect("no UDP yet");
+        assert!(matches!(e, Error::Unsupported(_)), "{e}");
+        // TCP goes through the hop, with the name of B.
+        let tcp = Session { network: crate::session::Network::Tcp, ..sess };
+        o.connect_tcp(&tcp).await.unwrap();
+        let asked = hop.asked.lock();
+        assert_eq!((asked[0].addr.as_domain(), asked[0].port), (Some("b.invalid"), 8388));
+    }
 
     /// The client's trusted hash joins a link's TLS; REALITY and plain links ignore it.
     #[test]

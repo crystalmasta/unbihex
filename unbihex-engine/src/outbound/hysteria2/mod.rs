@@ -444,6 +444,7 @@ mod tests {
     async fn queued_flows_share_a_failed_dial() {
         let cfg = Hysteria2Config {
             tag: "hy2".into(),
+            detour: None,
             server: "hy.example".into(),
             port: 443,
             password: Secret("pw".into()),
@@ -456,6 +457,7 @@ mod tests {
             host: "hy.example".into(),
             port: 443,
             addrs: Vec::new(),
+            via: None,
         };
         let ob = Hysteria2Outbound::new(&cfg, server, Arc::new(SocketFactory::default())).unwrap();
         assert!(ob.connection().await.is_err());

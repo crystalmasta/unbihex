@@ -16,7 +16,6 @@ use std::time::Duration;
 use rand::Rng;
 use serde::Deserialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 use crate::error::{Error, Result};
 
@@ -158,10 +157,10 @@ impl FragmentConfig {
         Ok(out)
     }
 
-    /// Writes the first flight in pieces, each its own TCP segment.
-    pub async fn send(&self, tcp: &mut TcpStream, flight: &[u8]) -> Result<()> {
-        // Without it the kernel may join the pieces into one segment.
-        let _ = tcp.set_nodelay(true);
+    /// Writes the first flight in pieces, each its own TCP segment. The socket
+    /// must have Nagle off (`SocketFactory::tcp_connect` does that), or the kernel
+    /// may join the pieces into one segment.
+    pub async fn send<W: AsyncWrite + Unpin>(&self, tcp: &mut W, flight: &[u8]) -> Result<()> {
         self.write_pieces(tcp, flight).await
     }
 

@@ -429,6 +429,10 @@ impl Outbound for BalancerOutbound {
         &self.inner.tag
     }
 
+    fn udp_capable(&self) -> bool {
+        self.inner.members.iter().all(|m| m.udp_capable())
+    }
+
     async fn connect_tcp(&self, sess: &Session) -> Result<BoxStream> {
         let b = &self.inner;
         let order = b.order();

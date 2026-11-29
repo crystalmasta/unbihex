@@ -206,6 +206,7 @@ pub(super) fn parse(url: &str, tag: &str) -> Result<OutboundConfig> {
     };
     let cfg = TrustTunnelConfig {
         tag: tag.to_string(),
+        detour: None,
         addresses: f
             .addresses
             .iter()

@@ -70,6 +70,7 @@ fn parse_hysteria2(rest: &str, tag: &str) -> Result<OutboundConfig> {
     let (server, port) = host_port(&endpoint)?;
     let mut cfg = Hysteria2Config {
         tag: tag.to_string(),
+        detour: None,
         server,
         port,
         password: Secret(decode(auth)?),
@@ -412,6 +413,7 @@ fn parse_vless(rest: &str, tag: &str) -> Result<OutboundConfig> {
     let fragment = frag.build(tag, tls.is_some() || reality.is_some())?;
     let cfg = VlessConfig {
         tag: tag.to_string(),
+        detour: None,
         server,
         port,
         uuid: Secret(uuid),
@@ -475,6 +477,7 @@ fn parse_ss(rest: &str, tag: &str) -> Result<OutboundConfig> {
     let (server, port) = host_port(&hostport)?;
     Ok(OutboundConfig::Shadowsocks(ShadowsocksConfig {
         tag: tag.to_string(),
+        detour: None,
         server,
         port,
         method: method.to_ascii_lowercase(),

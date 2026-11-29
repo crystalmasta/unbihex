@@ -261,6 +261,10 @@ impl Outbound for NaiveOutbound {
         }
     }
 
+    fn udp_capable(&self) -> bool {
+        false
+    }
+
     async fn connect_udp(&self, _sess: &Session) -> Result<Box<dyn PacketStream>> {
         Err(Error::Unsupported(
             "naive: UDP is not part of NaiveProxy (TCP only)".into(),

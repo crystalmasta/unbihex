@@ -214,6 +214,7 @@ fn build(tag: &str, uuid: String, server: String, port: u16, f: Fields) -> Resul
     };
     let cfg = VmessConfig {
         tag: tag.to_string(),
+        detour: None,
         server,
         port,
         uuid: Secret(uuid),

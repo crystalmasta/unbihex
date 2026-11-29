@@ -49,7 +49,7 @@ pub trait RawSwitch {
     fn switch_to_raw_read(&mut self) -> io::Result<Vec<u8>>;
 }
 
-impl RawSwitch for TlsRecordStream {
+impl<S: AsyncRead + AsyncWrite + Unpin> RawSwitch for TlsRecordStream<S> {
     fn switch_to_raw_read(&mut self) -> io::Result<Vec<u8>> {
         TlsRecordStream::switch_to_raw_read(self)
     }

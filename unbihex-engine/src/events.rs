@@ -279,6 +279,7 @@ pub(crate) fn error_reason(e: &Error) -> &'static str {
         Error::Tls(_) | Error::Protocol(_) => "handshake",
         Error::Forbidden(_) => "forbidden",
         Error::Io(e) => io_reason(e),
+        Error::Chain { source, .. } => error_reason(source),
         _ => "error",
     }
 }

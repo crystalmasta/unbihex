@@ -58,6 +58,14 @@ fn h2_io(e: h2::Error) -> io::Error {
     }
 }
 
+/// Host and port of the first endpoint: the one a chained server is reached by.
+pub(crate) fn first_endpoint(cfg: &TrustTunnelConfig) -> Result<(&str, u16)> {
+    cfg.addresses
+        .first()
+        .and_then(|a| split_host_port(a))
+        .ok_or_else(|| Error::config("trusttunnel: addresses must be host:port"))
+}
+
 /// Resolves every endpoint address; their order is kept.
 pub async fn resolve(cfg: &TrustTunnelConfig, resolver: &Resolver) -> Result<ServerEndpoint> {
     let mut addrs = Vec::new();
@@ -73,7 +81,7 @@ pub async fn resolve(cfg: &TrustTunnelConfig, resolver: &Resolver) -> Result<Ser
     if addrs.is_empty() {
         return Err(Error::Dns(format!("no addresses for server {host}")));
     }
-    Ok(ServerEndpoint { host, port, addrs })
+    Ok(ServerEndpoint { host, port, addrs, via: None })
 }
 
 /// The `:authority` of a CONNECT: `host:port`, `[v6]:port`.
@@ -931,6 +939,7 @@ mod tests {
     fn outbound(addr: SocketAddr, cert: String, password: &str) -> TrustTunnelOutbound {
         let cfg = TrustTunnelConfig {
             tag: "tt".into(),
+            detour: None,
             addresses: vec![addr.to_string()],
             hostname: "vpn.example".into(),
             sni: Some("front.example".into()),
@@ -945,6 +954,7 @@ mod tests {
             host: addr.ip().to_string(),
             port: addr.port(),
             addrs: vec![addr],
+            via: None,
         };
         TrustTunnelOutbound::new(&cfg, server, Arc::new(SocketFactory::new(None, None))).unwrap()
     }

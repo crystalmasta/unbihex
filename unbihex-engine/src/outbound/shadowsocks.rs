@@ -487,6 +487,10 @@ impl Outbound for ShadowsocksOutbound {
     }
 
     async fn connect_udp(&self, sess: &Session) -> Result<Box<dyn PacketStream>> {
+        // Needs the UDP channel of the hop in front (SPEC §11.19); never a direct socket.
+        if self.server.via.is_some() {
+            return Err(Error::Unsupported("shadowsocks UDP behind a detour".into()));
+        }
         let server = *self
             .server
             .addrs

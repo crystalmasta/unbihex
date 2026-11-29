@@ -110,6 +110,7 @@ pub(super) fn parse(rest: &str, tag: &str) -> Result<OutboundConfig> {
     };
     let cfg = TrojanConfig {
         tag: tag.to_string(),
+        detour: None,
         server,
         port,
         password: Secret(password),

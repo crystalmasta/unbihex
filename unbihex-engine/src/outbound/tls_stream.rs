@@ -56,13 +56,13 @@ impl RecordReader {
 }
 
 /// `io::Read` over the socket that never returns bytes past the current record.
-struct Feed<'a, 'b> {
-    tcp: &'a mut TcpStream,
+struct Feed<'a, 'b, S> {
+    tcp: &'a mut S,
     rec: &'a mut RecordReader,
     cx: &'a mut Context<'b>,
 }
 
-fn poll_tcp_read(tcp: &mut TcpStream, cx: &mut Context<'_>, out: &mut [u8]) -> io::Result<usize> {
+fn poll_tcp_read<S: AsyncRead + Unpin>(tcp: &mut S, cx: &mut Context<'_>, out: &mut [u8]) -> io::Result<usize> {
     let mut rb = ReadBuf::new(out);
     match Pin::new(tcp).poll_read(cx, &mut rb) {
         Poll::Ready(Ok(())) => Ok(rb.filled().len()),
@@ -71,7 +71,7 @@ fn poll_tcp_read(tcp: &mut TcpStream, cx: &mut Context<'_>, out: &mut [u8]) -> i
     }
 }
 
-impl Read for Feed<'_, '_> {
+impl<S: AsyncRead + Unpin> Read for Feed<'_, '_, S> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if out.is_empty() {
             return Ok(0);
@@ -128,12 +128,12 @@ impl Read for Feed<'_, '_> {
 }
 
 /// `io::Write` over the socket for rustls' `write_tls`.
-struct Sink<'a, 'b> {
-    tcp: &'a mut TcpStream,
+struct Sink<'a, 'b, S> {
+    tcp: &'a mut S,
     cx: &'a mut Context<'b>,
 }
 
-impl Write for Sink<'_, '_> {
+impl<S: AsyncWrite + Unpin> Write for Sink<'_, '_, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match Pin::new(&mut *self.tcp).poll_write(self.cx, buf) {
             Poll::Ready(r) => r,
@@ -217,8 +217,8 @@ fn feed_wire(conn: &mut Connection, wire: &[u8], buf: &mut ReadBuf<'_>) -> io::R
 }
 
 /// A TLS stream with record-exact reads and a switch to raw reads.
-pub struct TlsRecordStream {
-    tcp: TcpStream,
+pub struct TlsRecordStream<S = TcpStream> {
+    tcp: S,
     conn: Connection,
     rec: RecordReader,
     /// Reads bypass TLS (Vision direct copy).
@@ -235,7 +235,7 @@ pub struct TlsRecordStream {
     closing: bool,
 }
 
-impl std::fmt::Debug for TlsRecordStream {
+impl<S> std::fmt::Debug for TlsRecordStream<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TlsRecordStream")
             .field("raw_read", &self.raw_read)
@@ -243,9 +243,16 @@ impl std::fmt::Debug for TlsRecordStream {
     }
 }
 
-impl TlsRecordStream {
+impl TlsRecordStream<TcpStream> {
+    /// The peer's address.
+    pub fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
+        self.tcp.peer_addr()
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> TlsRecordStream<S> {
     /// Wraps a connection whose handshake has not started on the wire yet.
-    pub fn new(tcp: TcpStream, conn: impl Into<Connection>) -> Self {
+    pub fn new(tcp: S, conn: impl Into<Connection>) -> Self {
         TlsRecordStream {
             tcp,
             conn: conn.into(),
@@ -283,7 +290,7 @@ impl TlsRecordStream {
     /// Starts a TLS handshake with `config` for `name` and completes it; the
     /// ClientHello is fragmented when `fragment` is set.
     pub async fn connect(
-        mut tcp: TcpStream,
+        mut tcp: S,
         config: Arc<rustls::ClientConfig>,
         name: ServerName<'static>,
         fragment: Option<&super::fragment::FragmentConfig>,
@@ -303,7 +310,7 @@ impl TlsRecordStream {
     }
 
     /// Server side: answers the ClientHello arriving on `tcp` and completes the handshake.
-    pub async fn accept(tcp: TcpStream, config: Arc<rustls::ServerConfig>) -> Result<Self> {
+    pub async fn accept(tcp: S, config: Arc<rustls::ServerConfig>) -> Result<Self> {
         let conn = ServerConnection::new(config).map_err(|e| Error::Tls(e.to_string()))?;
         let mut s = TlsRecordStream::new(tcp, conn);
         s.handshake().await?;
@@ -313,7 +320,7 @@ impl TlsRecordStream {
     /// Server side, when the first records were read already (REALITY reads the
     /// ClientHello itself to check the client); `prefix` ends at a record boundary.
     pub async fn accept_prefixed(
-        tcp: TcpStream,
+        tcp: S,
         mut conn: ServerConnection,
         prefix: &[u8],
     ) -> Result<Self> {
@@ -328,11 +335,6 @@ impl TlsRecordStream {
         let mut s = TlsRecordStream::new(tcp, conn);
         s.handshake().await?;
         Ok(s)
-    }
-
-    /// The peer's address.
-    pub fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
-        self.tcp.peer_addr()
     }
 
     /// Drives the handshake to completion.
@@ -522,7 +524,7 @@ impl TlsRecordStream {
     }
 }
 
-impl AsyncRead for TlsRecordStream {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for TlsRecordStream<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -580,7 +582,7 @@ impl AsyncRead for TlsRecordStream {
     }
 }
 
-impl AsyncWrite for TlsRecordStream {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsRecordStream<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

@@ -34,7 +34,7 @@ use rustls::crypto::{
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, NamedGroup, SignatureScheme};
 use sha2::{Sha256, Sha512};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::fingerprint::Fingerprint;
@@ -469,11 +469,11 @@ impl RealityClient {
     }
 
     /// Runs the REALITY handshake over `tcp`.
-    pub async fn connect(
+    pub async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
-        tcp: TcpStream,
+        tcp: S,
         fragment: Option<&super::fragment::FragmentConfig>,
-    ) -> Result<TlsRecordStream> {
+    ) -> Result<TlsRecordStream<S>> {
         let prepared = self.prepare_with_bytes()?;
         let mut tcp = tcp;
         match fragment {

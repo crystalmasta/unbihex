@@ -27,6 +27,7 @@ pub(super) fn parse(rest: &str, tag: &str) -> Result<OutboundConfig> {
     let (server, port) = host_port(&endpoint)?;
     let mut cfg = NaiveConfig {
         tag: tag.to_string(),
+        detour: None,
         server,
         port,
         username: Secret(decode(user)?),

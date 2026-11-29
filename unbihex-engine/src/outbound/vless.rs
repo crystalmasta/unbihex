@@ -516,12 +516,12 @@ impl Dialer {
             let header = encode_request(&self.uuid, cmd, target)?;
             let stream: BoxStream = match &self.tls {
                 Some(tls) => Box::new(tls.connect_tunnel(tcp).await?),
-                None => Box::new(tcp),
+                None => tcp,
             };
             return Ok(Box::new(VlessStream::new(stream, header)));
         }
         // REALITY and Vision need the record-exact TLS stream.
-        let mut tls: TlsRecordStream = match (&self.reality, &self.tls) {
+        let mut tls: TlsRecordStream<BoxStream> = match (&self.reality, &self.tls) {
             (Some(r), _) => r.connect(tcp, self.fragment.as_ref()).await?,
             (None, Some(t)) => t.connect_record(tcp, self.fragment.as_ref()).await?,
             (None, None) => return Err(Error::config("vision needs tls or reality")),

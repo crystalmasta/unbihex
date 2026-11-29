@@ -383,7 +383,7 @@ impl Dialer {
                 Box::new(s)
             }
             (None, Some(t)) => Box::new(t.connect(tcp).await?),
-            (None, None) => Box::new(tcp),
+            (None, None) => tcp,
         })
     }
 }
@@ -1484,6 +1484,7 @@ mod tests {
             host: "srv.example".into(),
             port: 443,
             addrs: vec![],
+            via: None,
         };
         let tls_cfg: crate::config::TlsConfig = serde_json::from_str("{}").unwrap();
         let tls = TlsClient::new(&tls_cfg, "srv.example").ok();
@@ -1813,6 +1814,7 @@ mod tests {
             host: "srv.example".into(),
             port: 443,
             addrs: vec![],
+            via: None,
         };
         let client = XhttpClient::new(
             &cfg,

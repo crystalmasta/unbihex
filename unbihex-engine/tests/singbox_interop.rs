@@ -127,6 +127,7 @@ async fn vless_websocket_headers_against_sing_box() {
         let _sb = start_sing_box(&bin, config, port).await;
         let cfg = VlessConfig {
             tag: "vless-ws".into(),
+            detour: None,
             grpc: None,
             server: "127.0.0.1".into(),
             port,
@@ -158,6 +159,7 @@ async fn vless_websocket_headers_against_sing_box() {
                 host: "127.0.0.1".into(),
                 port: cfg.port,
                 addrs: vec![SocketAddr::from(([127, 0, 0, 1], cfg.port))],
+                via: None,
             };
             VlessOutbound::new(cfg, server, Arc::new(SocketFactory::default())).unwrap()
         };
@@ -222,6 +224,7 @@ async fn naive_against_sing_box() {
     let _sb = start_sing_box(&bin, config, port).await;
     let cfg = NaiveConfig {
         tag: "naive".into(),
+        detour: None,
         server: "127.0.0.1".into(),
         port,
         username: Secret("user".into()),
@@ -236,6 +239,7 @@ async fn naive_against_sing_box() {
             host: "127.0.0.1".into(),
             port,
             addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))],
+            via: None,
         };
         unbihex_engine::outbound::naive::NaiveOutbound::new(cfg, server, Arc::new(SocketFactory::default()))
             .unwrap()
@@ -308,6 +312,7 @@ async fn grpc_against_sing_box() {
             host: "127.0.0.1".into(),
             port,
             addrs: vec![SocketAddr::from(([127, 0, 0, 1], port))],
+            via: None,
         };
         let roots = vec![ck.cert.der().clone()];
         let sockets = Arc::new(SocketFactory::default());

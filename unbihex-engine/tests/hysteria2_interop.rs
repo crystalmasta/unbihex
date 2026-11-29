@@ -113,6 +113,7 @@ fn start(bin: &str, xray: bool, salamander: bool) -> Server {
 fn cfg(server: &Server) -> Hysteria2Config {
     Hysteria2Config {
         tag: "hy2".into(),
+        detour: None,
         server: "127.0.0.1".into(),
         port: server.addr.port(),
         password: Secret(AUTH.into()),
@@ -127,6 +128,7 @@ fn endpoint(server: &Server) -> ServerEndpoint {
         host: "127.0.0.1".into(),
         port: server.addr.port(),
         addrs: vec![server.addr],
+        via: None,
     }
 }
 

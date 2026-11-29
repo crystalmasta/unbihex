@@ -101,6 +101,10 @@ impl Outbound for SocksOutbound {
         &self.tag
     }
 
+    fn udp_capable(&self) -> bool {
+        false
+    }
+
     fn server(&self) -> Option<&ServerEndpoint> {
         Some(&self.server)
     }
@@ -109,7 +113,7 @@ impl Outbound for SocksOutbound {
         let mut tcp = self.server.connect(&self.sockets).await?;
         let auth = self.auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
         socks5_connect(&mut tcp, &sess.target, auth).await?;
-        Ok(Box::new(tcp))
+        Ok(tcp)
     }
 
     async fn connect_udp(&self, _sess: &Session) -> Result<Box<dyn PacketStream>> {

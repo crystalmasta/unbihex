@@ -193,7 +193,7 @@ pub fn default_host(tls: Option<&TlsConfig>, server: &str) -> String {
 /// The transport VLESS, VMess and Trojan share: TLS over `tcp` (record-exact when the
 /// ClientHello is fragmented) or plain TCP, then the Upgrade when `ws` is set.
 pub async fn dial(
-    tcp: tokio::net::TcpStream,
+    tcp: BoxStream,
     tls: Option<&TlsClient>,
     fragment: Option<&FragmentConfig>,
     ws: Option<&WsConfig>,
@@ -206,7 +206,7 @@ pub async fn dial(
             Box::new(s)
         }
         Some(tls) => Box::new(tls.connect_tunnel(tcp).await?),
-        None => Box::new(tcp),
+        None => tcp,
     };
     match ws {
         Some(ws) => connect(stream, ws, ws_host).await,

@@ -278,7 +278,7 @@ impl GrpcClient {
                 Box::new(s)
             }
             (None, Some(t)) => Box::new(t.connect_tunnel(tcp).await?),
-            (None, None) => Box::new(tcp),
+            (None, None) => tcp,
         };
         let (send, mut conn) = h2::client::Builder::new()
             .enable_push(false)
@@ -691,6 +691,7 @@ mod tests {
             host: host.into(),
             port: 443,
             addrs: Vec::new(),
+            via: None,
         };
         let client = |c: &GrpcConfig, host: &str, sni: Option<&str>| {
             GrpcClient::new(c, endpoint(host), Arc::default(), None, sni, None, None).unwrap()

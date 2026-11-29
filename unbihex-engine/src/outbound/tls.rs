@@ -184,11 +184,11 @@ impl TlsClient {
 
     /// Runs the TLS handshake over a TCP connection, returning a record-exact stream
     /// (needed by XTLS Vision).
-    pub async fn connect_record(
+    pub async fn connect_record<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
-        tcp: tokio::net::TcpStream,
+        tcp: S,
         fragment: Option<&super::fragment::FragmentConfig>,
-    ) -> Result<TlsRecordStream> {
+    ) -> Result<TlsRecordStream<S>> {
         TlsRecordStream::connect(tcp, self.config.clone(), self.server_name.clone(), fragment).await
     }
 
