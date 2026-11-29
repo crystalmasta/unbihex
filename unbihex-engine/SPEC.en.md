@@ -668,9 +668,6 @@ atyp:    0x01 = IPv4 (4 B), 0x02 = domain (1 B length + bytes), 0x03 = IPv6 (16 
 - The header goes out together with the client's first data if it is ready within 5 ms, otherwise alone: fewer RTTs
   and no size signature of a header record. A read started before the first write waits that long, but wakes as soon
   as a write has sent the header with data; only connections where the client writes nothing wait the whole time.
-- The server must send its response header within 15 s of the request header going out, otherwise the read fails with
-  `vless: no response header within 15s` (`TimedOut`, reason `timeout`): `handshake_timeout_secs` covers only the
-  connect, and a silent server would otherwise hold the connection until `tcp_idle_secs`.
 - The server response `version | addons len (N) | addons (N B)` is read lazily on the first read; version ≠ 0 is an
   error.
 - UDP: every packet in both directions is `length u16 BE | payload` (command 0x02); one VLESS stream is one
