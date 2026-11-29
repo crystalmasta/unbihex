@@ -249,10 +249,7 @@ impl Rule {
                 return false;
             }
         }
-        if !self.sets.is_empty() && !self.sets.iter().any(|set| set.matches(s)) {
-            return false;
-        }
-        true
+        self.sets.is_empty() || self.sets.iter().any(|set| set.matches(s))
     }
 }
 
