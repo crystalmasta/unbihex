@@ -660,4 +660,236 @@ mod tests {
             "a packet over 1200 bytes"
         );
     }
+
+    // ---- hostile hop (QA) ----
+
+    /// A hop with scripted behaviour; `recv_calls` counts what the pump asked for.
+    struct Hostile {
+        recv_calls: Arc<AtomicUsize>,
+        sent: Arc<AtomicUsize>,
+        dropped: Arc<AtomicUsize>,
+        mode: Mode,
+    }
+    enum Mode {
+        /// `recv` is always ready with `Ok(0)` (a closed hop that reports EOF as 0).
+        ZeroForever,
+        /// `recv` is always ready with a datagram of this size.
+        Flood(usize),
+        /// `recv` claims more bytes than the buffer holds.
+        Liar,
+        /// `recv` is always ready with an error.
+        ErrFlood,
+        /// `send` takes this long.
+        SlowSend(Duration),
+    }
+    impl Drop for Hostile {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[async_trait::async_trait]
+    impl PacketStream for Hostile {
+        async fn send(&self, _p: &[u8]) -> Result<()> {
+            if let Mode::SlowSend(d) = self.mode {
+                tokio::time::sleep(d).await;
+            }
+            self.sent.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn recv(&self, buf: &mut [u8]) -> Result<usize> {
+            self.recv_calls.fetch_add(1, Ordering::SeqCst);
+            match self.mode {
+                Mode::ZeroForever => Ok(0),
+                Mode::Flood(n) => {
+                    let n = n.min(buf.len());
+                    buf[..n].fill(0xAB);
+                    Ok(n)
+                }
+                Mode::Liar => Ok(buf.len() + 1000),
+                Mode::ErrFlood => Err(Error::protocol("flood")),
+                Mode::SlowSend(_) => std::future::pending().await,
+            }
+        }
+    }
+    type Probe = (Box<dyn PacketStream>, Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>);
+    fn hostile(mode: Mode) -> Probe {
+        let c = Arc::new(AtomicUsize::new(0));
+        let s = Arc::new(AtomicUsize::new(0));
+        let d = Arc::new(AtomicUsize::new(0));
+        let h = Hostile { recv_calls: c.clone(), sent: s.clone(), dropped: d.clone(), mode };
+        (Box::new(h), c, s, d)
+    }
+
+    /// The pumps and the stream are gone shortly after the socket is dropped.
+    async fn gone_after_drop(sock: Arc<ChainUdpSocket>, dropped: &AtomicUsize) {
+        let pumps: Vec<_> = sock.pumps.iter().map(|p| p.abort_handle()).collect();
+        drop(sock);
+        within(async {
+            while dropped.load(Ordering::SeqCst) == 0 || pumps.iter().any(|p| !p.is_finished()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+
+    /// A hop whose `recv` is ready with `Ok(0)` forever (EOF reported as 0): the
+    /// `Ok(0) => continue` of `pump_rx` never yields, so the pump spins on a
+    /// worker and `abort()` on drop cannot stop it (a task is only cancelled at
+    /// an await that returns Pending). The runtime is shut down in the
+    /// background: the spinning task cannot be joined.
+    #[test]
+    #[ignore = "bug: pump_rx spins on a hop whose recv returns Ok(0) without pending and drop cannot end it (chain_socket.rs:179)"]
+    fn zero_length_recv_forever_does_not_spin_and_ends_on_drop() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let (calls, ended) = rt.block_on(async {
+            let (stream, calls, _s, dropped) = hostile(Mode::ZeroForever);
+            let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let n = calls.load(Ordering::SeqCst);
+            let pumps: Vec<_> = sock.pumps.iter().map(|p| p.abort_handle()).collect();
+            drop(sock);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let ended = dropped.load(Ordering::SeqCst) > 0 && pumps.iter().all(|p| p.is_finished());
+            (n, ended)
+        });
+        rt.shutdown_background();
+        assert!(calls < 50_000, "pump_rx called recv {calls} times in 300 ms: busy loop");
+        assert!(ended, "the pumps are still running 2 s after drop");
+    }
+
+    /// A flood from the hop with nobody reading: only the queue and one datagram
+    /// in flight are taken.
+    #[tokio::test]
+    async fn rx_queue_is_bounded_when_nobody_reads() {
+        let (stream, calls, _s, dropped) = hostile(Mode::Flood(1200));
+        let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let n = calls.load(Ordering::SeqCst);
+        assert!(n <= RX_QUEUE + 2, "{n} datagrams taken from the hop, queue is {RX_QUEUE}");
+        let (d, _) = within(recv(&sock, 2048)).await.unwrap();
+        assert_eq!(d.len(), 1200);
+        gone_after_drop(sock, &dropped).await;
+    }
+
+    /// Datagram sizes from the hop against read buffer sizes: no panic, length
+    /// never above the buffer; a zero-byte datagram is skipped.
+    #[tokio::test]
+    async fn datagram_sizes_against_buffer_sizes() {
+        for size in [1usize, 2, 1200, 1201, 65_535] {
+            for cap in [1usize, 1200, 65_535] {
+                let (stream, hop) = mock(None, None);
+                let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+                hop.inject.send(Ok(vec![9; size])).unwrap();
+                let (d, meta) = within(recv(&sock, cap)).await.unwrap();
+                assert_eq!(d.len(), size.min(cap), "size {size} cap {cap}");
+                assert_eq!(meta.len, d.len());
+                assert_eq!(sock.truncated(), u64::from(size > cap));
+            }
+        }
+        let (stream, hop) = mock(None, None);
+        let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+        hop.inject.send(Ok(Vec::new())).unwrap();
+        hop.inject.send(Ok(vec![1])).unwrap();
+        assert_eq!(within(recv(&sock, 16)).await.unwrap().0, [1]);
+    }
+
+    /// Empty buffer lists and zero-byte or 65535-byte transmits must not panic.
+    #[tokio::test]
+    async fn empty_and_huge_buffers_do_not_panic() {
+        let (stream, mut hop) = mock(None, None);
+        let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+        sock.try_send(&tx(b"", "1.1.1.1:1")).unwrap();
+        assert!(within(hop.out.recv()).await.unwrap().is_empty());
+        let mut meta = [RecvMeta::default()];
+        let r = poll_fn(|cx| Poll::Ready(sock.poll_recv(cx, &mut [], &mut meta))).await;
+        assert!(matches!(r, Poll::Ready(Ok(0))));
+        let mut data = [0u8; 4];
+        let r = poll_fn(|cx| {
+            let mut bufs = [IoSliceMut::new(&mut data)];
+            Poll::Ready(sock.poll_recv(cx, &mut bufs, &mut []))
+        })
+        .await;
+        assert!(matches!(r, Poll::Ready(Ok(0))));
+        let big = vec![0u8; 65_535];
+        let mut t = tx(&big, "1.1.1.1:1");
+        t.segment_size = Some(1200);
+        assert_eq!(sock.try_send(&t).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        t.segment_size = None;
+        sock.try_send(&t).unwrap();
+        assert_eq!(within(hop.out.recv()).await.unwrap().len(), 65_535);
+    }
+
+    /// A stream of errors kills the channel once; everything reports BrokenPipe.
+    #[tokio::test]
+    async fn error_flood_kills_once_and_cleans_up() {
+        let (stream, calls, _s, dropped) = hostile(Mode::ErrFlood);
+        let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+        let e = within(recv(&sock, 64)).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "recv is asked again after an error");
+        let e = sock.try_send(&tx(b"x", "1.1.1.1:1")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+        gone_after_drop(sock, &dropped).await;
+    }
+
+    /// A slow hop: `try_send` is bounded by the queue and never blocks.
+    #[tokio::test]
+    async fn slow_hop_bounds_the_tx_queue() {
+        let (stream, _c, sent, dropped) = hostile(Mode::SlowSend(Duration::from_millis(200)));
+        let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+        let mut accepted = 0usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..10_000 {
+            match sock.try_send(&tx(&[0u8; 1200], "1.1.1.1:1")) {
+                Ok(()) => accepted += 1,
+                Err(e) => assert_eq!(e.kind(), io::ErrorKind::WouldBlock),
+            }
+        }
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(accepted <= TX_QUEUE + 1, "{accepted} queued, bound is {TX_QUEUE}");
+        assert!(sent.load(Ordering::SeqCst) <= 1);
+        gone_after_drop(sock, &dropped).await;
+    }
+
+    /// A hop that claims more bytes than the buffer holds (a contract violation):
+    /// the reader gets a broken pipe and does not hang.
+    #[tokio::test]
+    async fn a_lying_hop_does_not_hang_the_reader() {
+        let (stream, _c, _s, _d) = hostile(Mode::Liar);
+        let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+        let e = within(recv(&sock, 64)).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    /// Races between drop, pumps and senders: no panic, the stream is always released.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn drop_races_do_not_leak() {
+        for i in 0..300u32 {
+            let (stream, hop) = mock(None, None);
+            let sock = ChainUdpSocket::new(stream, virt(), 0).unwrap();
+            let dropped = hop.dropped.clone();
+            let s2 = sock.clone();
+            let h = tokio::spawn(async move {
+                for _ in 0..50 {
+                    let _ = s2.try_send(&tx(b"x", "1.1.1.1:1"));
+                    tokio::task::yield_now().await;
+                }
+            });
+            if i % 3 == 0 {
+                let _ = hop.inject.send(Ok(vec![1; 10]));
+            }
+            if i % 3 == 1 {
+                let _ = hop.inject.send(Err(Error::protocol("dead")));
+            }
+            tokio::task::yield_now().await;
+            drop(sock);
+            within(h).await.unwrap();
+            within(async {
+                while dropped.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await;
+        }
+    }
 }
