@@ -1129,7 +1129,9 @@ Equivalents: Xray `dialerProxy`, sing-box `detour`.
 ```
 
 - **Length.** Up to 3 servers in a row (A → B → C, `detour` depth ≤ 2); for a balancer the worst member counts.
-  Fallback to direct is forbidden. "2 by default" is a client setting; the engine always allows 3.
+  Fallback to direct is forbidden. A `detour` to `direct`/`block`, or to a balancer that has (also through nested ones) a
+  `direct` or `block` member, is refused at load and in `build_order` (`outbound X: detour "g" reaches direct/block
+  outbound "d"`); a chain built without validation fails to build. "2 by default" is a client setting; the engine always allows 3.
 - **Build.** Outbounds are built in topological order (`build_order`): what an outbound needs (the target of its
   `detour`, the members of a balancer) is built first, the rest in config order. The errors of `build_order` are those
   of the config check (§5.2); it does not recurse. A hot reload rebuilds everything.

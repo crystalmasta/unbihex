@@ -433,6 +433,10 @@ impl Outbound for BalancerOutbound {
         self.inner.members.iter().all(|m| m.udp_capable())
     }
 
+    fn direct_member(&self) -> Option<&str> {
+        self.inner.members.iter().find_map(|m| m.direct_member())
+    }
+
     async fn connect_tcp(&self, sess: &Session) -> Result<BoxStream> {
         let b = &self.inner;
         let order = b.order();

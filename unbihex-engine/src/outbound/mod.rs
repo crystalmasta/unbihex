@@ -89,6 +89,11 @@ pub trait Outbound: Send + Sync {
     fn is_block(&self) -> bool {
         false
     }
+    /// The tag of a direct or block outbound this one is or may fall back to
+    /// (a balancer looks into its members): a chain must never reach one.
+    fn direct_member(&self) -> Option<&str> {
+        (self.is_direct() || self.is_block()).then(|| self.tag())
+    }
     /// A balancer's view of its members (SPEC §11.16); `None` for the rest.
     fn balancer(&self) -> Option<balancer::BalancerState> {
         None
@@ -326,6 +331,27 @@ pub fn build_order(configs: &[OutboundConfig]) -> Result<Vec<usize>> {
                     oc.tag()
                 )));
             }
+            // Also through the members of a balancer, however nested.
+            let mut seen = vec![false; configs.len()];
+            let mut todo = vec![j];
+            while let Some(k) = todo.pop() {
+                if std::mem::replace(&mut seen[k], true) {
+                    continue;
+                }
+                match &configs[k] {
+                    OutboundConfig::Direct(_) | OutboundConfig::Block(_) if k != j => {
+                        return Err(Error::config(format!(
+                            "outbound {}: detour {d:?} reaches direct/block outbound {:?}",
+                            oc.tag(),
+                            configs[k].tag()
+                        )));
+                    }
+                    OutboundConfig::Balancer(b) => todo.extend(
+                        b.outbounds.iter().filter_map(|m| by_tag.get(m.as_str()).copied()),
+                    ),
+                    _ => {}
+                }
+            }
             out.push(j);
         }
         if let OutboundConfig::Balancer(b) = oc {
@@ -460,6 +486,26 @@ struct UdpPacket(tokio::net::UdpSocket);
 /// less IPv6 and UDP headers, safe for both families.
 const DIRECT_UDP_PAYLOAD: usize = 1452;
 
+/// How many ICMP-caused receive errors in a row [`UdpPacket`] skips.
+const MAX_UDP_RESETS: u32 = 8;
+
+/// Whether a receive error is an ICMP "port unreachable" for an earlier
+/// datagram, reported by the next receive on a connected socket (Windows,
+/// Linux): it says nothing about the datagrams that follow, so up to
+/// [`MAX_UDP_RESETS`] in a row (`resets`) are skipped. A server that keeps
+/// refusing is gone: that error is passed on.
+fn skip_udp_reset(resets: &mut u32, e: &std::io::Error) -> bool {
+    let icmp = matches!(
+        e.kind(),
+        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused
+    );
+    if icmp && *resets < MAX_UDP_RESETS {
+        *resets += 1;
+        return true;
+    }
+    false
+}
+
 #[async_trait::async_trait]
 impl PacketStream for UdpPacket {
     async fn send(&self, payload: &[u8]) -> Result<()> {
@@ -467,17 +513,11 @@ impl PacketStream for UdpPacket {
         Ok(())
     }
     async fn recv(&self, buf: &mut [u8]) -> Result<usize> {
+        let mut resets = 0;
         loop {
             match self.0.recv(buf).await {
                 Ok(n) => return Ok(n),
-                // An ICMP "port unreachable" for an earlier datagram is reported
-                // by the next receive on a connected socket (Windows, Linux): it
-                // says nothing about the datagrams that follow.
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused
-                    ) => {}
+                Err(e) if skip_udp_reset(&mut resets, &e) => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -558,6 +598,15 @@ pub async fn build_outbound_with(
             Error::config(format!("detour {tag:?} is not built (unknown, or it failed)"))
         })?),
     };
+    // Also for a chain built without validation: no fallback to a direct socket.
+    if let (Some(v), Some(tag)) = (&via, cfg.detour())
+        && let Some(d) = v.direct_member()
+    {
+        return Err(Error::config(format!(
+            "outbound {}: detour {tag:?} reaches direct/block outbound {d:?}",
+            cfg.tag()
+        )));
+    }
     // The ClientHello of a chained server travels inside the stream of the hop in
     // front: fragmenting it would hide nothing.
     let unfragmented;
@@ -829,6 +878,76 @@ mod tests {
         let OutboundConfig::Socks(first) = &mut ring[0] else { panic!("socks") };
         first.detour = Some("s1999".into());
         assert!(build_order(&ring).unwrap_err().to_string().contains("cycle"));
+    }
+
+    #[test]
+    fn a_detour_that_reaches_direct_or_block_is_refused() {
+        for kind in ["direct", "block"] {
+            let bad = |json: serde_json::Value| {
+                build_order(&configs(json)).unwrap_err().to_string()
+            };
+            let e = bad(serde_json::json!([
+                {"type":kind,"tag":"d"}, socks("a", None),
+                {"type":"balancer","tag":"g","outbounds":["a","d"],"strategy":"fallback"},
+                socks("b", Some("g"))
+            ]));
+            assert!(e.contains(r#"outbound b: detour "g" reaches direct/block outbound "d""#), "{e}");
+            // Balancer in a balancer in front of a direct one.
+            let e = bad(serde_json::json!([
+                {"type":kind,"tag":"d"}, socks("a", None),
+                {"type":"balancer","tag":"g1","outbounds":["a","d"]},
+                {"type":"balancer","tag":"g2","outbounds":["a","g1"]},
+                socks("b", Some("g2"))
+            ]));
+            assert!(e.contains(r#"detour "g2" reaches direct/block outbound "d""#), "{e}");
+        }
+        // Proxies only: allowed.
+        let c = configs(serde_json::json!([
+            {"type":"direct","tag":"d"}, socks("a", None), socks("a2", None),
+            {"type":"balancer","tag":"g","outbounds":["a","a2"]},
+            socks("b", Some("g"))
+        ]));
+        assert!(build_order(&c).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_chain_built_without_validation_never_reaches_direct() {
+        struct Leaky(&'static str);
+        #[async_trait::async_trait]
+        impl Outbound for Leaky {
+            fn tag(&self) -> &str {
+                "g"
+            }
+            async fn connect_tcp(&self, _: &Session) -> Result<BoxStream> {
+                Err(Error::protocol("tcp"))
+            }
+            async fn connect_udp(&self, _: &Session) -> Result<Box<dyn PacketStream>> {
+                Err(Error::protocol("udp"))
+            }
+            fn direct_member(&self) -> Option<&str> {
+                Some(self.0)
+            }
+        }
+        let ctx = chain_ctx();
+        let built = HashMap::from([("g".to_string(), Arc::new(Leaky("d")) as Arc<dyn Outbound>)]);
+        let c = configs(serde_json::json!([vless("b", "b.invalid", Some("g"))]));
+        let e = build_outbound_with(&c[0], &ctx, &built).await.err().expect("refused").to_string();
+        assert!(e.contains(r#"detour "g" reaches direct/block outbound "d""#), "{e}");
+    }
+
+    #[test]
+    fn udp_receive_errors_in_a_row_are_limited() {
+        use std::io::{Error as IoError, ErrorKind};
+        let e = IoError::from(ErrorKind::ConnectionRefused);
+        let mut n = 0;
+        let skipped = (0..100).take_while(|_| skip_udp_reset(&mut n, &e)).count();
+        assert_eq!(skipped as u32, MAX_UDP_RESETS);
+        // Other errors are never skipped; a datagram in between resets the count.
+        assert!(!skip_udp_reset(&mut 0, &IoError::from(ErrorKind::TimedOut)));
+        let mut n = 0;
+        assert!(skip_udp_reset(&mut n, &IoError::from(ErrorKind::ConnectionReset)));
+        n = 0;
+        assert!(skip_udp_reset(&mut n, &e));
     }
 
     fn chain_ctx() -> OutboundContext {

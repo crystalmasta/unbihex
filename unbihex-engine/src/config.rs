@@ -2134,6 +2134,14 @@ mod tests {
         let group = r#"{"type":"balancer","tag":"g","outbounds":["a1","a2"]}"#;
         // A behind a group: allowed.
         chain_config(&[("a1", None), ("a2", None), ("b", Some("g"))], group).unwrap();
+        // A group with a direct or block member is no hop: B would be dialed from here.
+        for kind in ["direct", "block"] {
+            let extra = format!(
+                r#"{{"type":"{kind}","tag":"d"}},{{"type":"balancer","tag":"g","outbounds":["a1","d"],"strategy":"fallback"}}"#
+            );
+            let e = chain_config(&[("a1", None), ("b", Some("g"))], &extra).unwrap_err().to_string();
+            assert!(e.contains(r#"outbound b: detour "g" reaches direct/block outbound "d""#), "{kind}: {e}");
+        }
         // A member behind its own group is a cycle.
         let e = chain_config(&[("a1", None), ("a2", Some("g"))], group).unwrap_err().to_string();
         assert!(e.contains("cycle"), "{e}");
