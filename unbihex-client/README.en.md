@@ -415,6 +415,32 @@ build from Xcode. CI runs the script with `--prebuilt-rust`: the "Build Rust Cod
 The app passes a ready engine JSON config to the extension; the extension starts the engine with
 `unbihex_start(config, utun_fd, NULL, NULL)`. The Network Extension memory limit is about 50 MB.
 
+## Server chains
+
+Server B can be opened through server A: the connection to B runs inside the connection to A (engine SPEC §11.19).
+Your provider sees only A, and B sees A's address instead of yours. The server's "⋯" menu gets a "Through server"
+field (UI stage C2); in `client-core` this is `Client::set_server_via(id, Option<Uuid>)`.
+
+- Length: `settings.max_chain` is 1 (chains off), 2 (default: A → B) or 3 (A2 → A → B). The engine itself is always
+  limited to three servers.
+- Safety: a chain is never replaced by a direct connection. When A is removed from the subscription, the chain has a
+  cycle, is longer than `max_chain`, or an intermediate server is unsupported, server B is marked unavailable
+  ("intermediate server was removed or is unavailable", "cycle in the chain", "chain longer than N", "chains are
+  off") and does not start. Such a server stays out of the auto-select group.
+- ClientHello fragmentation applies to the first server of the chain only (it alone opens a socket). The engine adds
+  TUN bypass routes for the first server only; the client adds none for B.
+- Auto-select and templates work on the final servers B; A is not a balancer member, and an A shared by several Bs is
+  written to the config once (`via-<id>`).
+- A delay test of a chained server is always the real one (GET/HEAD through the chain): TCP and ICMP straight to B
+  would measure the wrong path and bypass the chain, so for such servers they are replaced by GET. The error names
+  the hop: "first server (name) is unavailable: …", the same in a connection error.
+- Reading the certificate behind a chain ("Trust the certificate…") is disabled: the probe would open a direct
+  connection to B around the chain. Such a server's fingerprint can be entered by hand.
+- Import: in an Xray config `streamSettings.sockopt.dialerProxy` (and the older `proxySettings.tag`) naming another
+  proxy outbound becomes a chain: that outbound is imported as a server too and the main one gets `via`. sing-box
+  `detour` works the same way. A `freedom` with `fragment` still gives fragmentation. A tag that is not among the
+  servers never becomes "direct": the server is marked unavailable. Share links have no chain standard and are unchanged.
+
 ## Where data is stored
 
 `state.json` (subscriptions, servers, settings) in the app data folder:
@@ -427,7 +453,10 @@ What it holds (fields an older file lacks get their defaults):
   fingerprint, `null`: from the settings or the link) and `auto_excluded` (left out of auto-select's "All servers");
   a server keeps its id across subscription updates, so these fields and the templates survive them. `trusted_sha256` is
   the server's trusted certificate (hex SHA-256 of the leaf, `null`: none; the pin is dropped when the server's host or port
-  changes). A subscription's `trust_certs` means trust in its servers' certificates is on.
+  changes). A subscription's `trust_certs` means trust in its servers' certificates is on. `via` is the id of the server
+  this one is opened through (a chain, see "Server chains"; `null`: directly): like `fingerprint` it is the user's value
+  and survives subscription updates; importing Xray/sing-box JSON sets it from `dialerProxy`/`detour`. The snapshot for
+  the interface adds `via_name` and `chain_error` to a server (never written to the file).
 - **Trusting a server certificate.** When a TLS (not REALITY) server's certificate is for another name or self-signed
   ("TLS error", "certificate is not for this address"), the server's "⋯" menu offers "Trust the certificate…": the client reads
   the certificate, shows its SHA-256 fingerprint and, once confirmed, accepts only that certificate for the server (no chain
@@ -456,6 +485,7 @@ What it holds (fields an older file lacks get their defaults):
     them; both `null`: only the indicator on the power button); `whitelist_allowed` / `whitelist_blocked`: the hosts to
     check (empty: the defaults). Next to it, `whitelist` holds whether the mode is on and what it replaced (given back
     on leaving unless you changed it yourself). Details: SPEC §13.4.
+  - `max_chain`: the longest chain of servers: 1 (off), 2 (default) or 3;
   - `dev_mode`: developer mode; `report_dir`: the folder for connection reports (a path or an Android `content://`
     tree; empty: `reports` in the data folder); `report_keep`: how many reports to keep (10, 1–100).
 
