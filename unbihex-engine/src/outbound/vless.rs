@@ -44,6 +44,10 @@ pub const ATYP_IPV6: u8 = 0x03;
 
 /// How long the request header waits for the first client payload to ride along.
 const EARLY_DATA_WAIT: Duration = Duration::from_millis(5);
+/// How long the server has to answer with its response header once the request
+/// header is out. The connect timeout does not cover this lazy part, so a silent
+/// server would otherwise hold the connection until the idle timeout.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Encodes a VLESS request header.
 pub fn encode_request(uuid: &[u8; 16], cmd: u8, target: &TargetAddr) -> Result<Vec<u8>> {
@@ -168,6 +172,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> VlessStream<S> {
     /// The header is on its way: a read waiting for it must not sit out the rest of
     /// `EARLY_DATA_WAIT` (nothing else would wake it before the timer).
     fn header_sent(&mut self) {
+        if matches!(self.resp, Resp::Head { .. }) {
+            // Reuse the early-data timer as the response deadline.
+            self.deadline
+                .as_mut()
+                .reset(tokio::time::Instant::now() + RESPONSE_TIMEOUT);
+        }
         if let Some(w) = self.reader.take() {
             w.wake();
         }
@@ -196,6 +206,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for VlessStream<S> {
             match &mut this.resp {
                 Resp::Done => return Pin::new(&mut this.inner).poll_read(cx, buf),
                 Resp::Head { buf: head, got } => {
+                    if this.header.is_none() && this.deadline.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            format!(
+                                "vless: no response header within {}s",
+                                RESPONSE_TIMEOUT.as_secs()
+                            ),
+                        )));
+                    }
                     let mut rb = ReadBuf::new(&mut head[*got..]);
                     ready!(Pin::new(&mut this.inner).poll_read(cx, &mut rb))?;
                     let n = rb.filled().len();
@@ -720,6 +739,19 @@ mod tests {
         assert_eq!(&got, b"HDR");
         server.write_all(&[0, 0, b'o', b'k']).await.unwrap();
         assert_eq!(&reader.await.unwrap().unwrap(), b"ok");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_server_times_out() {
+        let (client, _server) = tokio::io::duplex(4096);
+        let mut s = VlessStream::new(client, b"HDR".to_vec());
+        s.write_all(b"hello").await.unwrap();
+        let start = tokio::time::Instant::now();
+        let mut b = [0u8; 1];
+        let e = s.read(&mut b).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert!(e.to_string().contains("no response header within 15s"));
+        assert!(tokio::time::Instant::now() - start <= RESPONSE_TIMEOUT);
     }
 
     #[tokio::test]

@@ -288,6 +288,7 @@ pub(crate) fn error_reason(e: &Error) -> &'static str {
 pub(crate) fn io_reason(e: &std::io::Error) -> &'static str {
     use std::io::ErrorKind as K;
     match e.kind() {
+        K::TimedOut if e.to_string().starts_with("vless: no response header") => "timeout",
         K::TimedOut => "idle",
         K::ConnectionRefused => "refused",
         K::ConnectionReset | K::ConnectionAborted | K::BrokenPipe => "reset",
