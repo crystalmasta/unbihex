@@ -306,6 +306,10 @@ and no release is published automatically.
 
 ## Building on Windows
 
+The build works on Cargo 1.99.1 and on 1.100: `tauri-build` 2.7.6 or newer is required (it finds the target directory
+itself with the new `target`/`build-dir` layout). The Rust version is not pinned by a `rust-toolchain.toml`. For
+`cargo run`, a debug build copies `wintun.dll` next to the exe at start when it is not there.
+
 1. Install Rust (https://rustup.rs) with the MSVC toolchain and "Build Tools for Visual Studio" (C++).
    WebView2 already ships with Windows 10/11.
 2. Quick start without an installer:

@@ -301,6 +301,10 @@ build → Run workflow) и на тегах `v*`; результат — арте
 
 ## Сборка на Windows
 
+Сборка работает на Cargo 1.99.1 и на 1.100: нужен `tauri-build` не старше 2.7.6 (он сам находит каталог
+цели при новой раскладке `target`/`build-dir`). Версия Rust не закреплена файлом `rust-toolchain.toml`. Для запуска
+из `cargo run` отладочная сборка при старте кладёт `wintun.dll` рядом с exe, если его там нет.
+
 1. Установите Rust (https://rustup.rs) с тулчейном MSVC и «Build Tools for Visual Studio» (C++).
    WebView2 уже есть в Windows 10/11.
 2. Быстрый запуск без установщика:
