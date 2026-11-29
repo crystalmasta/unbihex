@@ -531,3 +531,118 @@ async fn cert_probe_is_refused_behind_a_chain() {
     assert!(e.to_string().contains("за цепочкой"), "{e}");
     assert!(!unbihex_client_core::trust::is_trust_candidate(&b));
 }
+
+/// A client with servers at 127.0.0.1: `ports` in order, named s0, s1, ...
+async fn local_client(ports: &[u16]) -> (Client, Vec<Uuid>) {
+    let c = Client::open(tmp());
+    let text: Vec<String> = ports
+        .iter()
+        .enumerate()
+        .map(|(i, p)| format!("vless://{UUID}@127.0.0.1:{p}?security=tls&type=tcp#s{i}"))
+        .collect();
+    c.add_input(&text.join("
+")).await.unwrap();
+    let ids = c.snapshot().servers.iter().map(|s| s.id).collect();
+    (c, ids)
+}
+
+#[tokio::test]
+async fn ping_chain_validates_the_typed_chain() {
+    let (c, ids) = client_with(&["a", "b", "cc", "d"]).await;
+    fn bad<T>(r: Result<T, ClientError>) -> bool {
+        matches!(r, Err(ClientError::Input(_)))
+    }
+    assert!(bad(c.chain_ping_target(&[])));
+    assert!(bad(c.chain_ping_target(&ids)), "four servers");
+    assert!(bad(c.chain_ping_target(&[ids[0], ids[1], ids[0]])), "a repeat");
+    assert!(bad(c.chain_ping_target(&[ids[0], Uuid::new_v4()])), "unknown id");
+    assert!(bad(c.ping_chain(vec![ids[0], ids[0]]).await));
+    assert!(c.chain_ping_target(&ids[..3]).is_ok());
+}
+
+#[tokio::test]
+async fn ping_chain_ignores_saved_via_and_keeps_the_typed_order() {
+    let (c, ids) = client_with(&["a", "b", "cc"]).await;
+    // Saved the other way round: B goes through C.
+    c.set_server_via(ids[1], Some(ids[2])).unwrap();
+    let t = c.chain_ping_target(&[ids[0], ids[1]]).unwrap();
+    assert_eq!(t.id, ids[1]);
+    assert_eq!(t.via, Some(ids[0]));
+    assert_eq!(t.hops.iter().map(|h| h.id).collect::<Vec<_>>(), vec![ids[0]]);
+    // One server: no chain at all, although it has a saved via.
+    let one = c.chain_ping_target(&[ids[1]]).unwrap();
+    assert!(one.via.is_none() && one.hops.is_empty());
+    // Three: nearest to the exit first, the entry last.
+    let t = c.chain_ping_target(&[ids[0], ids[1], ids[2]]).unwrap();
+    assert_eq!(t.id, ids[2]);
+    assert_eq!(t.hops.iter().map(|h| h.id).collect::<Vec<_>>(), vec![ids[1], ids[0]]);
+    // Nothing was saved.
+    let snap = c.snapshot();
+    assert_eq!(snap.servers[0].via, None);
+    assert_eq!(snap.servers[1].via, Some(ids[2]));
+}
+
+#[tokio::test]
+async fn ping_chain_never_connects_directly_to_a_later_server_and_names_the_hop() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    tokio::spawn(async move {
+        while l.accept().await.is_ok() {
+            h.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let closed = {
+        let t = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        t.local_addr().unwrap().port()
+    };
+    let (c, ids) = local_client(&[closed, port]).await;
+    for m in [PingMethod::Tcp, PingMethod::Icmp, PingMethod::ProxyGet] {
+        c.set_settings(Settings { ping_method: m, ..c.settings() }).unwrap();
+        let r = c.ping_chain(vec![ids[0], ids[1]]).await.unwrap();
+        assert_eq!(r.id, ids[1]);
+        assert!(r.ms.is_none(), "{m:?}");
+        let e = r.error.unwrap();
+        assert!(e.starts_with("первый сервер (s0) недоступен"), "{m:?}: {e}");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "a direct connection to the second server");
+}
+
+#[tokio::test]
+async fn ping_chain_candidates_go_through_the_prefix_only() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    tokio::spawn(async move {
+        while l.accept().await.is_ok() {
+            h.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let closed = {
+        let t = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        t.local_addr().unwrap().port()
+    };
+    let (c, ids) = local_client(&[closed, port, port]).await;
+    c.set_server_via(ids[1], Some(ids[2])).unwrap();
+    c.set_settings(Settings { ping_method: PingMethod::Tcp, ..c.settings() }).unwrap();
+    // The prefix is skipped among the candidates; the others fail at the first hop.
+    let r = c.ping_chain_candidates(vec![ids[0]], ids.clone()).await.unwrap();
+    assert_eq!(r.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![ids[1], ids[2]]);
+    for (_, p) in &r {
+        let e = p.error.clone().unwrap();
+        assert!(e.starts_with("первый сервер (s0) недоступен"), "{e}");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "a direct connection to a later server");
+    // Saved via values are untouched.
+    let snap = c.snapshot();
+    assert_eq!(snap.servers[1].via, Some(ids[2]));
+    assert_eq!(snap.servers[0].via, None);
+    // An empty prefix is the usual test: the closed port fails, nothing else is chained.
+    let r = c.ping_chain_candidates(vec![], vec![ids[0]]).await.unwrap();
+    assert!(r[0].1.ms.is_none() && r[0].1.error.is_some());
+    // A prefix of three leaves no room; a bad prefix is refused.
+    assert!(c.ping_chain_candidates(ids.clone(), vec![ids[0]]).await.is_err());
+    assert!(c.ping_chain_candidates(vec![ids[0], ids[0]], vec![ids[1]]).await.is_err());
+}

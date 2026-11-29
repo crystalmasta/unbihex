@@ -14,6 +14,10 @@ export const setPingMethod = (method) => invoke("set_ping_method", { method });
 
 // Servers
 export const pingServers = (ids) => invoke("ping", { ids });
+// Delay of a typed chain (client first, exit last), nothing is saved.
+export const pingChain = (hops) => invoke("ping_chain", { hops });
+// Delays of `prefix + [candidate]` for each candidate: [[id, {ms, error}], ...].
+export const pingChainCandidates = (prefix, candidates) => invoke("ping_chain_candidates", { prefix, candidates });
 export const selectServer = (id) => invoke("select_server", { id });
 export const removeServer = (id) => invoke("remove_server", { id });
 export const setServerAuto = (id, excluded) => invoke("set_server_auto", { id, excluded });

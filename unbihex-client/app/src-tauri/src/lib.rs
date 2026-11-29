@@ -787,6 +787,20 @@ async fn ping(app: AppHandle, state: State<'_, AppState>, ids: Vec<Uuid>) -> Res
 }
 
 #[tauri::command]
+async fn ping_chain(state: State<'_, AppState>, hops: Vec<Uuid>) -> Result<PingResult, String> {
+    state.client.ping_chain(hops).await.map_err(err)
+}
+
+#[tauri::command]
+async fn ping_chain_candidates(
+    state: State<'_, AppState>,
+    prefix: Vec<Uuid>,
+    candidates: Vec<Uuid>,
+) -> Result<Vec<(Uuid, PingResult)>, String> {
+    state.client.ping_chain_candidates(prefix, candidates).await.map_err(err)
+}
+
+#[tauri::command]
 async fn update_geodata(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1473,6 +1487,8 @@ pub fn run() {
             default_settings,
             set_ping_method,
             ping,
+            ping_chain,
+            ping_chain_candidates,
             connect,
             disconnect,
             status,

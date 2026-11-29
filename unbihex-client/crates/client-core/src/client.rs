@@ -599,6 +599,104 @@ impl Client {
         results
     }
 
+    /// The server a delay test of the typed chain `hops` (client first, exit last)
+    /// is for: the last one with exactly these servers in front of it. Saved `via`
+    /// values are ignored and nothing is stored. `Input` is the Russian reason.
+    pub fn chain_ping_target(&self, hops: &[Uuid]) -> Result<Server> {
+        if hops.is_empty() || hops.len() > usize::from(chain::ENGINE_MAX_CHAIN) {
+            return Err(ClientError::Input("в цепочке от 1 до 3 серверов".into()));
+        }
+        let d = self.data.read();
+        let fp = Some(d.settings.tls_fingerprint.trim().to_string()).filter(|f| !f.is_empty());
+        let mut found: Vec<Server> = Vec::with_capacity(hops.len());
+        for (i, id) in hops.iter().enumerate() {
+            if hops[..i].contains(id) {
+                return Err(ClientError::Input("один и тот же сервер нельзя выбрать дважды".into()));
+            }
+            let s = d
+                .servers
+                .iter()
+                .find(|s| s.id == *id)
+                .ok_or_else(|| ClientError::Input("сервер удалён".into()))?;
+            if let Some(why) = &s.unsupported {
+                return Err(ClientError::Input(format!("сервер «{}» не поддерживается: {why}", s.name)));
+            }
+            let mut s = s.clone();
+            s.fingerprint = s.fingerprint.or_else(|| fp.clone());
+            s.via = None;
+            s.hops = Vec::new();
+            found.push(s);
+        }
+        let mut target = found.pop().unwrap_or_else(|| unreachable!("hops is not empty"));
+        if let Some(entry) = found.last() {
+            target.via = Some(entry.id);
+            // Nearest to the target first, the entry server last.
+            target.hops = found.into_iter().rev().collect();
+        }
+        Ok(target)
+    }
+
+    /// Delay of the typed chain `hops` (client first, exit last) before it is saved.
+    /// One server: the usual test; two or three: only through the servers in front
+    /// (never a direct TCP or ICMP to a later one).
+    pub async fn ping_chain(&self, hops: Vec<Uuid>) -> Result<PingResult> {
+        let target = self.chain_ping_target(&hops)?;
+        let env = self.controller.ping_env();
+        let method = self.settings().ping_method;
+        let id = target.id;
+        Ok(match measure(&target, method, &env).await {
+            Ok(ms) => PingResult { id, ms: Some(ms), error: None },
+            Err(e) => PingResult { id, ms: None, error: Some(describe_chain_error(&e, &target.hops)) },
+        })
+    }
+
+    /// Delay of every chain `prefix + [candidate]`, at most [`trust::PROBE_PARALLEL`]
+    /// at once; an empty `prefix` is the usual test of each candidate. Candidates that
+    /// are in the prefix are skipped. Results come in the order of `candidates`; a
+    /// candidate that cannot be tested gets an error result. Nothing is saved.
+    pub async fn ping_chain_candidates(
+        &self,
+        prefix: Vec<Uuid>,
+        candidates: Vec<Uuid>,
+    ) -> Result<Vec<(Uuid, PingResult)>> {
+        // The prefix itself must be a valid chain with room for one more server.
+        if !prefix.is_empty() {
+            self.chain_ping_target(&prefix)?;
+        }
+        if prefix.len() >= usize::from(chain::ENGINE_MAX_CHAIN) {
+            return Err(ClientError::Input("в цепочке от 1 до 3 серверов".into()));
+        }
+        let env = self.controller.ping_env();
+        let method = self.settings().ping_method;
+        let sem = Arc::new(tokio::sync::Semaphore::new(trust::PROBE_PARALLEL));
+        let mut set = tokio::task::JoinSet::new();
+        for (i, cand) in candidates.into_iter().enumerate().filter(|(_, c)| !prefix.contains(c)) {
+            let mut hops = prefix.clone();
+            hops.push(cand);
+            let target = self.chain_ping_target(&hops);
+            let (env, sem) = (env.clone(), sem.clone());
+            set.spawn(async move {
+                let _permit = sem.acquire_owned().await;
+                let r = match target {
+                    Err(e) => PingResult { id: cand, ms: None, error: Some(e.to_string()) },
+                    Ok(t) => match measure(&t, method, &env).await {
+                        Ok(ms) => PingResult { id: cand, ms: Some(ms), error: None },
+                        Err(e) => PingResult { id: cand, ms: None, error: Some(describe_chain_error(&e, &t.hops)) },
+                    },
+                };
+                (i, cand, r)
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(r) = set.join_next().await {
+            if let Ok(r) = r {
+                out.push(r);
+            }
+        }
+        out.sort_by_key(|(i, _, _)| *i);
+        Ok(out.into_iter().map(|(_, id, r)| (id, r)).collect())
+    }
+
     /// The selected server and, with auto-select on, the rest of its group the
     /// engine supports, in list order, up to `plan::MAX_GROUP` in all. The group
     /// is the servers of the active template (any subscriptions), or without one
