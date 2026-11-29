@@ -555,23 +555,29 @@ pub struct JsonImport {
 }
 
 /// The outbound `ob` dials through, by tag: `sockopt.dialerProxy` or the older
-/// `proxySettings.tag`.
-fn dialer_tag(ob: &Value) -> &str {
-    let tag = |p: &str| ob.pointer(p).and_then(Value::as_str).filter(|t| !t.is_empty());
-    tag("/streamSettings/sockopt/dialerProxy").or_else(|| tag("/proxySettings/tag")).unwrap_or("")
+/// `proxySettings.tag`. `Err(())` for a value that is not a string: the server
+/// must not be taken as one without a dialer.
+fn dialer_tag(ob: &Value) -> Result<&str, ()> {
+    let tag = |p: &str| match ob.pointer(p) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(t)) => Ok(Some(t.as_str()).filter(|t| !t.is_empty())),
+        Some(_) => Err(()),
+    };
+    Ok(tag("/streamSettings/sockopt/dialerProxy")?.or(tag("/proxySettings/tag")?).unwrap_or(""))
 }
 
 /// Where the Xray outbound `ob` dials through: `Ok(None)` for nothing or a
-/// `freedom`/`blackhole` (fragmentation is handled by [`with_dialer_fragment`]),
-/// `Ok(Some(proxy))` for another server, `Err(())` for a tag that is none.
+/// `freedom` (fragmentation is handled by [`with_dialer_fragment`]),
+/// `Ok(Some(proxy))` for another server, `Err(())` for a tag that is none or a `blackhole`.
 fn dialer_target<'a>(ob: &Value, outbounds: &'a [Value]) -> Result<Option<&'a Value>, ()> {
-    let tag = dialer_tag(ob);
+    let tag = dialer_tag(ob)?;
     if tag.is_empty() {
         return Ok(None);
     }
     match outbounds.iter().find(|o| str_of(o, "tag") == tag) {
         Some(o) if XRAY_PROXIES.contains(&str_of(o, "protocol")) => Ok(Some(o)),
-        Some(o) if matches!(str_of(o, "protocol"), "freedom" | "blackhole") => Ok(None),
+        // A blackhole dialer drops everything: refused, never direct.
+        Some(o) if str_of(o, "protocol") == "freedom" => Ok(None),
         _ => Err(()),
     }
 }
@@ -943,7 +949,12 @@ fn sing_box_config(outbounds: &[Value], out: &mut JsonImport) {
         }
     }
     for ob in chosen {
-        let detour = str_of(ob, "detour");
+        let detour = match ob.get("detour") {
+            None | Some(Value::Null) => "",
+            Some(Value::String(t)) => t.as_str(),
+            // Not a tag: never taken as "no detour".
+            Some(_) => "\0",
+        };
         out.via.push(if detour.is_empty() {
             None
         } else if let Some((_, i)) = tags.iter().find(|(t, _)| *t == detour) {

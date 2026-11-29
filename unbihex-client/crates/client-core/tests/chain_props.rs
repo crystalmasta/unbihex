@@ -346,7 +346,6 @@ fn dialer_proxy_edge_cases() {
 /// A `dialerProxy` that is not a string is a broken config (Xray refuses to start);
 /// importing it as "no dialer" would reach the server directly.
 #[test]
-#[ignore = "bug: a non-string dialerProxy / proxySettings.tag / sing-box detour is read as 'no dialer' (jsonsub.rs:559-562, str_of at :13), the server is imported without via"]
 fn a_non_string_dialer_is_not_silently_direct() {
     for bad in [
         json!(1),
