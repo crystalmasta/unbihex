@@ -60,6 +60,7 @@ export const getLogs = () => invoke("get_logs");
 export const clearLogs = () => invoke("clear_logs");
 // Developer mode: the connection journal and its reports.
 export const setDevMode = (on) => invoke("set_dev_mode", { on });
+export const previewConfig = (settings) => invoke("preview_config", { settings });
 export const journalPage = (since) => invoke("journal_page", { since });
 export const journalClear = () => invoke("journal_clear");
 export const reportSave = (seqs, filter) => invoke("report_save", { seqs, filter });

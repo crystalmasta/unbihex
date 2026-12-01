@@ -258,6 +258,7 @@ impl Controller {
         use crate::platform;
 
         let server = first(servers)?;
+        self.health.set_params(settings.advanced_effective().health());
         let mut guard = self.running.lock().await;
         if guard.is_some() {
             return Err(ClientError::State("уже подключено".into()));
@@ -331,6 +332,7 @@ impl Controller {
                     binding: uplink.map(|u| u.binding),
                     protect: None,
                     own_dns: Some(own_dns),
+                    probe: Default::default(),
                 });
                 Running {
                     counters: Some(instance.counters()),
@@ -428,6 +430,7 @@ impl Controller {
             return Err(ClientError::State("уже подключено".into()));
         }
         let server = first(servers)?;
+        self.health.set_params(settings.advanced_effective().health());
         let config = build_config(servers, settings, geo, Target::Mobile)?;
         self.note_geo(settings, geo);
         let hooks = PlatformHooks {
@@ -445,6 +448,7 @@ impl Controller {
             binding: None,
             protect,
             own_dns: None,
+            probe: Default::default(),
         });
         let info = ConnectionInfo {
             server_id: server.id,
@@ -497,6 +501,7 @@ impl Controller {
         };
         let config = build_config(servers, settings, geo, target)?;
         self.note_geo(settings, geo);
+        self.health.set_params(settings.advanced_effective().health());
         instance.reload(config).await?;
         running.info.server_id = server.id;
         running.info.server_name = server.name.clone();

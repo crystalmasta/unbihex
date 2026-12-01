@@ -1,4 +1,8 @@
 // Вкладка «Подключение».
+import { PROBE_PRESETS } from "../../../entities/settings/index.js";
+
+const probeOptions = PROBE_PRESETS.map((p) => `<option value="${p.url}">${p.label}</option>`).join("");
+
 export const networkMarkup = `          <fieldset data-tab="network">
             <legend>Туннель</legend>
             <label><span class="lbl">MTU туннеля</span><input name="mtu" type="number" min="1280" max="9000" /></label>
@@ -12,6 +16,18 @@ export const networkMarkup = `          <fieldset data-tab="network">
               </select>
             </label>
             <p class="info" id="i-chain" hidden>Каждый лишний сервер добавляет шифрование и задержку. <button type="button" class="link" data-goto="chains">Настроить на экране «Цепочки»</button></p>
+          </fieldset>
+          <fieldset data-tab="network">
+            <legend>Проверка связи<button type="button" class="info-btn" data-info="i-probe" aria-label="Подробнее">ⓘ</button></legend>
+            <p class="info" id="i-probe" hidden>Адрес, который запрашивается через сервер: при пинге через прокси («Проверить пинг») и при проверках автовыбора раз в минуту. Ответом считается любой 2xx (204 у generate_204, 200 у Apple); перенаправление или ошибка — нет. Запасной адрес пробуется, если основной не ответил: ответил — сервер жив. HTTP-адреса безопасны для проверки: в запросе нет ваших данных. Время ожидания то же для каждого адреса.</p>
+            <label><span class="lbl">Адрес проверки</span>
+              <select name="probe_choice">${probeOptions}<option value="custom">Свой адрес…</option></select>
+            </label>
+            <label id="probe-custom-row" hidden><span class="lbl">Свой адрес (http:// или https://)</span><input name="probe_custom" type="text" spellcheck="false" placeholder="https://example.com/generate_204" /></label>
+            <label><span class="lbl">Запасной адрес</span>
+              <select name="probe_fallback_choice"><option value="">Нет</option>${probeOptions}<option value="custom">Свой адрес…</option></select>
+            </label>
+            <label id="probe-fb-custom-row" hidden><span class="lbl">Свой запасной адрес</span><input name="probe_fallback_custom" type="text" spellcheck="false" placeholder="http://cp.cloudflare.com/generate_204" /></label>
           </fieldset>
           <fieldset class="desktop-only" data-tab="network">
             <legend>Локальный прокси</legend>

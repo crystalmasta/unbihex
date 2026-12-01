@@ -30,6 +30,23 @@ pub const NOTICE_EVERY_MS: u64 = 5 * 60_000;
 /// Without a new failure for this long the verdict is stale (no traffic to tell), ms.
 const STALE_MS: u64 = 2 * 60_000;
 
+/// Thresholds of the detector (developer mode can change them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Params {
+    /// Failures are counted over this period, ms.
+    pub window_ms: u64,
+    /// Failed proxy connections within the window that make the verdict.
+    pub threshold: usize,
+    /// A notification is sent at most this often, ms.
+    pub notice_every_ms: u64,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params { window_ms: WINDOW_MS, threshold: THRESHOLD, notice_every_ms: NOTICE_EVERY_MS }
+    }
+}
+
 /// The server (or the whole auto-select pool) does not answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ServerDown {
@@ -56,6 +73,7 @@ pub type Listener = Arc<dyn Fn(HealthChange) + Send + Sync>;
 
 #[derive(Default)]
 struct State {
+    params: Params,
     active: bool,
     server: String,
     pool: bool,
@@ -81,7 +99,7 @@ impl State {
         while self
             .fails
             .front()
-            .is_some_and(|t| end.saturating_sub(*t) > WINDOW_MS)
+            .is_some_and(|t| end.saturating_sub(*t) > self.params.window_ms)
         {
             self.fails.pop_front();
             self.first_fail = self.fails.front().copied().unwrap_or(start);
@@ -91,7 +109,7 @@ impl State {
         }
         self.fails.push_back(end);
         self.last_fail = end;
-        if self.down.is_none() && self.fails.len() >= THRESHOLD {
+        if self.down.is_none() && self.fails.len() >= self.params.threshold {
             self.down = Some(ServerDown {
                 since: self.first_fail / 1000,
                 server_name: if self.pool {
@@ -135,6 +153,11 @@ impl Health {
         *self.listener.lock() = Some(listener);
     }
 
+    /// The thresholds from now on (set before an engine starts).
+    pub fn set_params(&self, params: Params) {
+        self.state.lock().params = params;
+    }
+
     /// A new engine started: forget the old one.
     pub fn begin(&self, info: &ConnectionInfo, counters: Option<Arc<Counters>>) {
         let mut s = self.state.lock();
@@ -146,6 +169,7 @@ impl Health {
             counters,
             seen_down,
             last_notice: s.last_notice,
+            params: s.params,
             ..State::default()
         };
     }
@@ -158,6 +182,7 @@ impl Health {
             let last_notice = s.last_notice;
             *s = State {
                 last_notice,
+                params: s.params,
                 ..State::default()
             };
             was
@@ -220,7 +245,7 @@ impl Health {
             }
             let notify = after
                 && s.last_notice
-                    .is_none_or(|t| now.saturating_sub(t) >= NOTICE_EVERY_MS);
+                    .is_none_or(|t| now.saturating_sub(t) >= s.params.notice_every_ms);
             if notify {
                 s.last_notice = Some(now);
             }
@@ -313,6 +338,16 @@ mod tests {
             ("Server A", false, 95)
         );
         assert!(log[0].notify);
+    }
+
+    #[test]
+    fn the_thresholds_can_be_changed() {
+        let (h, log) = setup(&[]);
+        h.set_params(Params { window_ms: 60_000, threshold: 3, notice_every_ms: 1000 });
+        h.begin(&info(&[]), None);
+        let evs: Vec<_> = (0..3).map(|i| timeout(100_000 + i * 20_000)).collect();
+        h.feed_at(&evs, 160_000, 0);
+        assert_eq!(log.lock().len(), 1, "3 failures in 60 s");
     }
 
     #[test]

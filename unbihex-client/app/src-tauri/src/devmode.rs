@@ -69,6 +69,17 @@ pub async fn set_dev_mode(state: State<'_, AppState>, on: bool) -> Result<(), St
     state.client.set_dev_mode(on).await.map_err(err)
 }
 
+/// "Показать итоговый конфиг": the engine config the form's values (saved or
+/// not) would give, secrets masked. Read-only.
+#[tauri::command]
+pub fn preview_config(
+    state: State<'_, AppState>,
+    settings: unbihex_client_core::model::Settings,
+) -> Result<String, String> {
+    require(&state.client)?;
+    state.client.preview_config(settings).map_err(err)
+}
+
 /// Journal records from `since` on.
 #[tauri::command]
 pub async fn journal_page(state: State<'_, AppState>, since: u64) -> Result<JournalPage, String> {

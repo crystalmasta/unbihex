@@ -1,18 +1,21 @@
 // "Настройки": tabs, the settings form with the save bar, "О программе".
 import { $ } from "../../shared/lib/index.js";
 import { bindInfoButtons, toast } from "../../shared/ui/index.js";
-import { applySettings } from "../../entities/settings/index.js";
+import { applySettings, probeSettingsProblem } from "../../entities/settings/index.js";
 import { checkNow, installNow } from "../../features/app-update/index.js";
 import { disableDevMode } from "../../features/dev-mode/index.js";
 import { chooseReportDir, resetReportDir } from "../../features/dev-reports/index.js";
 import { initSaveBar } from "../../widgets/save-bar/index.js";
 import { initSettingsTabs, showSettingsTab } from "../../widgets/settings-tabs/index.js";
 import { initAdblock } from "./adblock.js";
+import { advancedSettingsProblem } from "./advanced-fields.js";
+import { initAdvanced } from "./advanced.js";
 import { initControls } from "./controls.js";
 import { checkSettingsDirty } from "./dirty.js";
 import { initDns } from "./dns.js";
 import { fillSettings } from "./fill.js";
 import { initGeo } from "./geo.js";
+import { initProbe } from "./probe.js";
 import { readSettings } from "./read.js";
 import { initTemplates } from "./templates.js";
 import { settingsMarkup } from "./markup.js";
@@ -41,7 +44,20 @@ export function initSettings() {
   }, true);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    applySettings(readSettings(), "Настройки сохранены");
+    const settings = readSettings();
+    const problem = probeSettingsProblem(settings.probe_url, settings.probe_url_fallback);
+    if (problem) {
+      showSettingsTab("network");
+      toast(problem, "error");
+      return;
+    }
+    const adv = advancedSettingsProblem(settings);
+    if (adv) {
+      showSettingsTab("advanced");
+      toast(adv, "error");
+      return;
+    }
+    applySettings(settings, "Настройки сохранены");
   });
   form.addEventListener("input", checkSettingsDirty);
   form.addEventListener("change", checkSettingsDirty);
@@ -56,6 +72,8 @@ export function initSettings() {
   initDns();
   initGeo();
   initAdblock();
+  initProbe();
+  initAdvanced();
   $("#report-dir-choose").addEventListener("click", (e) => chooseReportDir(e.currentTarget));
   $("#report-dir-reset").addEventListener("click", (e) => resetReportDir(e.currentTarget));
   $("#dev-off").addEventListener("click", (e) => disableDevMode(e.currentTarget));

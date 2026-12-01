@@ -1,0 +1,102 @@
+// "Расширенные" tab (developer mode): fill, read, per-field defaults, the config
+// patch preview and the reset of the whole tab.
+import { $ } from "../../shared/lib/index.js";
+import { previewConfig } from "../../shared/api/index.js";
+import { store } from "../../shared/model/index.js";
+import { toast } from "../../shared/ui/index.js";
+import { ADV_FIELDS, TOP_FIELDS, advancedDefaults, advancedSettingsProblem, patchProblem } from "./advanced-fields.js";
+import { checkSettingsDirty } from "./dirty.js";
+import { readSettings } from "./read.js";
+import { showSettingsTab } from "../../widgets/settings-tabs/index.js";
+
+export function fillAdvanced(s) {
+  const f = $("#settings-form");
+  const adv = s.advanced || {};
+  for (const x of ADV_FIELDS) f[`adv_${x.key}`].value = adv[x.key] ?? x.def;
+  f.tun_name.value = s.tun_name || "";
+  f.tun_routes.checked = s.tun_routes !== false;
+  f.default_interface.value = s.default_interface || "";
+  f.default_mark.value = s.default_mark ?? "";
+  f.config_patch.value = s.config_patch || "";
+  $("#adv-net-now").textContent = `Сейчас: MTU ${s.mtu}; DNS (удалённый): ${(s.dns_upstream || []).join(", ") || "по умолчанию"}${
+    (s.dns_direct || []).length ? `; DNS (домашний): ${s.dns_direct.join(", ")}` : ""
+  }.`;
+  $("#adv-geo-urls").textContent = `Правила .srs: ${s.geo_srs_url || "—"} · geosite.dat: ${s.geosite_url || "—"} · geoip.dat: ${s.geoip_url || "—"}`;
+  showPatchStatus();
+  hidePreview();
+}
+
+// The tab is for developer mode only.
+export function renderAdvancedTab() {
+  const on = Boolean(store.S && store.S.data.settings.dev_mode);
+  $("#tab-advanced").hidden = !on;
+  if (!on) hidePreview();
+}
+
+function showPatchStatus() {
+  const f = $("#settings-form");
+  const p = patchProblem(f.config_patch.value);
+  const el = $("#patch-status");
+  el.textContent = p || (f.config_patch.value.trim() ? "JSON разобран; ядро проверит итог при сохранении." : "Патча нет.");
+  el.style.color = p ? "var(--bad)" : "";
+}
+
+function hidePreview() {
+  $("#patch-result").hidden = true;
+  $("#patch-result").textContent = "";
+  $("#patch-hide").hidden = true;
+}
+
+async function showPreview(btn) {
+  const problem = advancedSettingsProblem({ ...readSettings() });
+  if (problem) {
+    toast(problem, "error");
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const text = await previewConfig(readSettings());
+    const out = $("#patch-result");
+    out.textContent = text;
+    out.hidden = false;
+    $("#patch-hide").hidden = false;
+  } catch (e) {
+    hidePreview();
+    toast(String(e), "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// One field back to its default (the form only: "Сохранить" applies it).
+function resetField(key) {
+  const f = $("#settings-form");
+  if (key === "config_patch") f.config_patch.value = "";
+  else if (key === "tun_routes") f.tun_routes.checked = TOP_FIELDS.find((x) => x.key === key).def;
+  else if (TOP_FIELDS.some((x) => x.key === key)) f[key].value = TOP_FIELDS.find((x) => x.key === key).def ?? "";
+  else f[`adv_${key}`].value = ADV_FIELDS.find((x) => x.key === key).def;
+  showPatchStatus();
+  checkSettingsDirty();
+}
+
+function resetAll() {
+  const connected = store.S.status.connected ? " Подключение перезапустится после сохранения." : "";
+  if (!confirm(`Сбросить все поля вкладки «Расширенные» (лимиты, туннель, автовыбор, детектор, базы, переопределения конфига) к значениям по умолчанию?${connected}`)) return;
+  fillAdvanced({ ...store.S.data.settings, ...advancedDefaults() });
+  checkSettingsDirty();
+  toast("Раздел сброшен в форме: нажмите «Сохранить»");
+}
+
+export function initAdvanced() {
+  const f = $("#settings-form");
+  $("#view-settings").addEventListener("click", (e) => {
+    const r = e.target.closest("[data-adv-reset]");
+    if (r) resetField(r.dataset.advReset);
+    const g = e.target.closest("[data-tab-goto]");
+    if (g) showSettingsTab(g.dataset.tabGoto);
+  });
+  f.config_patch.addEventListener("input", showPatchStatus);
+  $("#patch-preview").addEventListener("click", (e) => showPreview(e.currentTarget));
+  $("#patch-hide").addEventListener("click", hidePreview);
+  $("#adv-reset-all").addEventListener("click", resetAll);
+}

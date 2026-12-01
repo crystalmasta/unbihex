@@ -3,11 +3,13 @@ import { $ } from "../../shared/lib/index.js";
 import { store } from "../../shared/model/index.js";
 import { currentSettingsTab, showSettingsTab } from "../../widgets/settings-tabs/index.js";
 import { fillAdblock } from "./adblock.js";
+import { fillAdvanced } from "./advanced.js";
 import { appsCount } from "./controls.js";
 import { checkSettingsDirty, setSettingsBase, settingsBase } from "./dirty.js";
 import { syncDnsPresets } from "./dns.js";
 import { renderDevSettings } from "./dev.js";
 import { renderGeo } from "./geo.js";
+import { fillProbe } from "./probe.js";
 import { formSettings } from "./read.js";
 import { renderTemplates } from "./templates.js";
 
@@ -72,6 +74,8 @@ export function fillSettings() {
   f.fragment_interval.value = s.fragment_interval;
   f.fragment_sni.checked = !!s.fragment_sni;
   renderGeo();
+  fillProbe(s);
+  fillAdvanced(s);
   fillAdblock(s);
   syncDnsPresets();
   setSettingsBase(formSettings());

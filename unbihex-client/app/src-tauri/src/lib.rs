@@ -1556,6 +1556,7 @@ pub fn run() {
             store_apps_loopback,
             android_apps,
             devmode::set_dev_mode,
+            devmode::preview_config,
             devmode::journal_page,
             devmode::journal_clear,
             devmode::report_save,

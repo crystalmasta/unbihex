@@ -366,13 +366,24 @@ fn proxy_outbounds(servers: &[Server], settings: &Settings) -> Result<Vec<Value>
                 _ => "fallback",
             };
             let members: Vec<String> = (0..group.len()).map(member_tag).collect();
-            out.push(json!({
+            let adv = settings.advanced_effective();
+            let probe = settings.probe();
+            let mut balancer = json!({
                 "type": "balancer",
                 "tag": "proxy",
                 "outbounds": members,
                 "strategy": strategy,
                 "latency_threshold_ms": settings.auto_threshold_ms,
-            }));
+                "probe_url": probe.primary,
+                "probe_interval_secs": adv.probe_interval_secs,
+                "probe_timeout_secs": adv.probe_timeout_secs,
+                "min_dwell_secs": adv.min_dwell_secs,
+                "switch_ratio_percent": adv.switch_ratio_percent,
+            });
+            if let Some(fallback) = probe.fallback {
+                balancer["probe_url_fallback"] = json!(fallback);
+            }
+            out.push(balancer);
             out
         }
     };
@@ -464,13 +475,35 @@ pub(crate) fn validate_proxy_ports(settings: &Settings) -> Result<()> {
 }
 
 /// The engine config as JSON text, validated by the engine. `servers`: the
-/// selected server first, then the rest of its auto-select group.
+/// selected server first, then the rest of its auto-select group. In developer
+/// mode the advanced values and the merge patch are in it
+/// ([`crate::advanced`]).
 pub fn build_config_json(
     servers: &[Server],
     settings: &Settings,
     geo: &Geo,
     target: Target,
 ) -> Result<String> {
+    let text = serde_json::to_string(&patched_config(servers, settings, geo, target)?)?;
+    Ok(text)
+}
+
+/// The config as generated from the settings, then the developer-mode merge
+/// patch over it. Both the generated config and the patched one pass the
+/// engine's own validation, so a bad patch is told apart from a bad setting.
+pub fn patched_config(servers: &[Server], settings: &Settings, geo: &Geo, target: Target) -> Result<Value> {
+    let base = base_config(servers, settings, geo, target)?;
+    let Some(patch) = settings.patch_effective() else {
+        return Ok(base);
+    };
+    let patched = crate::advanced::apply_patch(base, patch)?;
+    Config::from_json(&serde_json::to_string(&patched)?)
+        .map_err(|e| ClientError::Input(format!("Переопределения конфига не прошли проверку ядра: {e}")))?;
+    Ok(patched)
+}
+
+/// The generated config without the patch, validated by the engine.
+pub fn base_config(servers: &[Server], settings: &Settings, geo: &Geo, target: Target) -> Result<Value> {
     let listen_ip = if settings.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let mut inbounds = Vec::new();
     if target.has_tun() {
@@ -565,22 +598,39 @@ pub fn build_config_json(
     let mut outbounds = proxy_outbounds(servers, settings)?;
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
     outbounds.push(json!({ "type": "block", "tag": "block" }));
-    let config = json!({
+    let mut config = json!({
         "log": { "level": level },
         "inbounds": inbounds,
         "outbounds": outbounds,
         "route": route,
         "dns": { "upstream": upstream, "direct": direct, "allow_private_answers": private_names(settings) },
     });
-    let text = serde_json::to_string(&config)?;
-    Config::from_json(&text)?;
-    Ok(text)
+    let adv = settings.advanced_effective();
+    if let Some(limits) = adv.limits_json() {
+        config["limits"] = limits;
+    }
+    if adv.custom_fakeip() {
+        config["dns"]["fakeip_range"] = json!(adv.fakeip_range.trim());
+    }
+    Config::from_json(&serde_json::to_string(&config)?)?;
+    Ok(config)
 }
 
 /// The parsed engine config.
 pub fn build_config(servers: &[Server], settings: &Settings, geo: &Geo, target: Target) -> Result<Config> {
     let text = build_config_json(servers, settings, geo, target)?;
     Config::from_json(&text).map_err(ClientError::from)
+}
+
+/// The target a desktop or mobile client runs the engine with, for a preview.
+pub fn preview_target(settings: &Settings) -> Target {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        Target::Mobile
+    } else if settings.mode == crate::model::ProxyMode::Tun {
+        Target::DesktopTun
+    } else {
+        Target::DesktopProxy
+    }
 }
 
 #[cfg(test)]
@@ -765,6 +815,109 @@ mod tests {
         // A group of one is just that server.
         let cfg = build_config(&servers[..1], &s, &Geo::default(), Target::DesktopProxy).unwrap();
         assert_eq!(cfg.outbounds[0].tag(), "proxy");
+    }
+
+    fn balancer_of(cfg: &Config) -> unbihex_engine::config::BalancerConfig {
+        let unbihex_engine::config::OutboundConfig::Balancer(b) = &cfg.outbounds[2] else {
+            panic!("expected a balancer")
+        };
+        b.clone()
+    }
+
+    fn group_settings() -> Settings {
+        Settings { auto_select: AutoSelect::LeastPing, ..Default::default() }
+    }
+
+    fn group() -> [Server; 2] {
+        let other = parse_server("vless://b831381d-6324-4d53-ad4f-8cda48b30811@b.com:443?security=tls#B").unwrap();
+        [server(), other]
+    }
+
+    #[test]
+    fn the_probe_address_and_its_fallback_reach_the_balancer() {
+        let g = group();
+        let b = balancer_of(&build_config(&g, &group_settings(), &Geo::default(), Target::DesktopProxy).unwrap());
+        assert_eq!(b.probe_url, "https://www.gstatic.com/generate_204");
+        assert_eq!(b.probe_url_fallback, None);
+        let s = Settings {
+            probe_url: "http://captive.apple.com/hotspot-detect.html".into(),
+            probe_url_fallback: "https://cp.cloudflare.com/generate_204".into(),
+            ..group_settings()
+        };
+        let b = balancer_of(&build_config(&g, &s, &Geo::default(), Target::DesktopProxy).unwrap());
+        assert_eq!(b.probe_url, "http://captive.apple.com/hotspot-detect.html");
+        assert_eq!(b.probe_url_fallback.as_deref(), Some("https://cp.cloudflare.com/generate_204"));
+        // An empty main address means the default.
+        let s = Settings { probe_url: String::new(), ..group_settings() };
+        let b = balancer_of(&build_config(&g, &s, &Geo::default(), Target::DesktopProxy).unwrap());
+        assert_eq!(b.probe_url, crate::ping::DEFAULT_PROBE_URL);
+    }
+
+    #[test]
+    fn advanced_values_apply_in_developer_mode_only() {
+        let g = group();
+        let advanced = crate::advanced::Advanced {
+            probe_interval_secs: 20,
+            probe_timeout_secs: 3,
+            min_dwell_secs: 5,
+            switch_ratio_percent: 50,
+            tcp_idle_secs: 120,
+            max_connections: 100,
+            fakeip_range: "100.64.0.0/10".into(),
+            ..Default::default()
+        };
+        let s = Settings { dev_mode: true, advanced: advanced.clone(), ..group_settings() };
+        let cfg = build_config(&g, &s, &Geo::default(), Target::DesktopProxy).unwrap();
+        let b = balancer_of(&cfg);
+        assert_eq!((b.probe_interval_secs, b.probe_timeout_secs, b.min_dwell_secs, b.switch_ratio_percent), (20, 3, 5, 50));
+        assert_eq!((cfg.limits.tcp_idle_secs, cfg.limits.max_connections), (120, 100));
+        assert_eq!(cfg.limits.udp_idle_secs, 300, "the rest stays default");
+        assert_eq!(cfg.dns.fakeip_range.to_string(), "100.64.0.0/10");
+        // The same values with the mode off change nothing.
+        let off = Settings { dev_mode: false, ..s };
+        let cfg = build_config(&g, &off, &Geo::default(), Target::DesktopProxy).unwrap();
+        let b = balancer_of(&cfg);
+        assert_eq!((b.probe_interval_secs, b.min_dwell_secs, b.switch_ratio_percent), (60, 60, 70));
+        assert_eq!((cfg.limits.tcp_idle_secs, cfg.limits.max_connections), (300, 4096));
+        assert_eq!(cfg.dns.fakeip_range.to_string(), "198.18.0.0/15");
+    }
+
+    #[test]
+    fn a_config_patch_applies_in_developer_mode_only_and_must_validate() {
+        let patch = r#"{"limits":{"max_connections":123},"route":{"final":"direct"},"log":{"level":null}}"#;
+        let s = Settings { dev_mode: true, config_patch: patch.into(), ..Settings::default() };
+        let cfg = build_config(&[server()], &s, &Geo::default(), Target::DesktopProxy).unwrap();
+        assert_eq!(cfg.limits.max_connections, 123);
+        assert_eq!(cfg.final_outbound(), "direct");
+        // Not in developer mode: ignored, even a broken patch.
+        for p in [patch, "{ not json"] {
+            let s = Settings { dev_mode: false, config_patch: p.into(), ..Settings::default() };
+            let cfg = build_config(&[server()], &s, &Geo::default(), Target::DesktopProxy).unwrap();
+            assert_eq!(cfg.final_outbound(), "proxy");
+            assert_eq!(cfg.limits.max_connections, 4096);
+        }
+        // Developer mode: what the engine refuses is refused, with the patch named.
+        for bad in [
+            r#"{"route":{"final":"nowhere"}}"#,
+            r#"{"limits":{"max_connections":0}}"#,
+            r#"{"bogus_field":1}"#,
+            "[1]",
+            "{ not json",
+        ] {
+            let s = Settings { dev_mode: true, config_patch: bad.into(), ..Settings::default() };
+            let e = build_config_json(&[server()], &s, &Geo::default(), Target::DesktopProxy).unwrap_err();
+            assert!(matches!(e, ClientError::Input(_)), "{bad}: {e}");
+            assert!(e.to_string().contains("Переопределения конфига"), "{bad}: {e}");
+        }
+        // The server address of the final config feeds the bypass routes: a patch
+        // that moves the server moves them with it (the routes read the engine's outbounds).
+        let s = Settings {
+            dev_mode: true,
+            config_patch: r#"{"outbounds":[{"type":"vless","tag":"proxy","server":"moved.example"}]}"#.into(),
+            ..Settings::default()
+        };
+        // Arrays replace as a whole (RFC 7396): the half-written outbound is refused.
+        assert!(build_config_json(&[server()], &s, &Geo::default(), Target::DesktopProxy).is_err());
     }
 
     #[test]

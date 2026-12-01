@@ -609,11 +609,12 @@ pub async fn update_full(dir: &Path, settings: &Settings, prev: &GeoStatus) -> R
     Ok(st)
 }
 
-/// Whether an automatic update is due.
-pub fn is_due(status: &GeoStatus, now: u64) -> bool {
+/// Whether an automatic update is due: `every` seconds since the last one
+/// ([`UPDATE_EVERY`] unless developer mode sets another).
+pub fn is_due(status: &GeoStatus, now: u64, every: u64) -> bool {
     status
         .updated_at
-        .is_none_or(|t| now.saturating_sub(t) >= UPDATE_EVERY)
+        .is_none_or(|t| now.saturating_sub(t) >= every)
 }
 
 /// Minimal `.srs` files for tests.

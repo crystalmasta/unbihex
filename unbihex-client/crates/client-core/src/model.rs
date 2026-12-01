@@ -444,6 +444,17 @@ pub struct Settings {
     /// Most servers one connection may pass through: 1 (chains off, `via` is
     /// refused), 2 (default) or 3.
     pub max_chain: u8,
+    /// Address that server tests and auto-select checks request through the
+    /// server (`http://` or `https://`; any 2xx counts as an answer).
+    pub probe_url: String,
+    /// Tried when [`Settings::probe_url`] does not answer: a server that answers
+    /// it is alive. Empty: none.
+    pub probe_url_fallback: String,
+    /// Developer mode, "Расширенные" tab: limits and tuning (applied only with the mode on).
+    pub advanced: crate::advanced::Advanced,
+    /// Developer mode: a JSON merge patch (RFC 7396) over the generated engine
+    /// config; empty: none. Applied only with the mode on.
+    pub config_patch: String,
 }
 
 /// Operator whitelists (only allowed sites and IPs reachable): how the client
@@ -500,6 +511,27 @@ pub const DEFAULT_LAN_USERNAME: &str = "unbihex";
 pub const DEFAULT_USER_AGENT: &str = concat!("unbihex-client/", env!("CARGO_PKG_VERSION"));
 
 impl Settings {
+    /// The advanced values in force: the saved ones in developer mode, the
+    /// defaults otherwise.
+    pub fn advanced_effective(&self) -> crate::advanced::Advanced {
+        if self.dev_mode { self.advanced.clone() } else { crate::advanced::Advanced::default() }
+    }
+
+    /// The config patch in force (developer mode only), `None` when empty.
+    pub fn patch_effective(&self) -> Option<&str> {
+        Some(self.config_patch.trim()).filter(|p| self.dev_mode && !p.is_empty())
+    }
+
+    /// The probe addresses as the ping and the balancer use them.
+    pub fn probe(&self) -> crate::ping::ProbeSpec {
+        crate::ping::ProbeSpec {
+            primary: Some(self.probe_url.trim().to_string())
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| crate::ping::DEFAULT_PROBE_URL.into()),
+            fallback: Some(self.probe_url_fallback.trim().to_string()).filter(|u| !u.is_empty()),
+        }
+    }
+
     /// The engine's `fragment` of a `link` outbound (SPEC §11.6), `None` when off.
     pub fn fragment_config(&self) -> Option<serde_json::Value> {
         let (length, interval, sni_split) = match self.fragment_preset {
@@ -585,6 +617,10 @@ impl Default for Settings {
             report_dir: String::new(),
             report_keep: crate::devlog::DEFAULT_KEEP,
             max_chain: crate::chain::DEFAULT_MAX_CHAIN,
+            probe_url: crate::ping::DEFAULT_PROBE_URL.into(),
+            probe_url_fallback: String::new(),
+            advanced: crate::advanced::Advanced::default(),
+            config_patch: String::new(),
         }
     }
 }

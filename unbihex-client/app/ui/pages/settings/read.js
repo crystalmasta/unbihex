@@ -1,5 +1,36 @@
 import { $, $$ } from "../../shared/lib/index.js";
 import { store } from "../../shared/model/index.js";
+import { ADV_FIELDS } from "./advanced-fields.js";
+import { probeValue } from "../../entities/settings/index.js";
+
+const num = (v) => (String(v).trim() === "" ? NaN : Number(v));
+
+// The "Расширенные" tab's values as the form holds them (a blank number stays
+// NaN, so it is told from a zero and refused before saving).
+function readAdvanced(f) {
+  const advanced = {};
+  for (const x of ADV_FIELDS) {
+    const el = f[`adv_${x.key}`];
+    advanced[x.key] = x.text ? el.value.trim() : num(el.value);
+  }
+  const mark = f.default_mark.value.trim();
+  return {
+    advanced,
+    tun_name: f.tun_name.value.trim(),
+    tun_routes: f.tun_routes.checked,
+    default_interface: f.default_interface.value.trim() || null,
+    default_mark: mark === "" ? null : Number(mark),
+    config_patch: f.config_patch.value.trim(),
+  };
+}
+
+// The probe address: the chosen preset or the typed one; no fallback is "".
+function readProbe(f) {
+  return {
+    probe_url: probeValue(f.probe_choice.value, f.probe_custom.value),
+    probe_url_fallback: probeValue(f.probe_fallback_choice.value, f.probe_fallback_custom.value),
+  };
+}
 
 // The settings to save: the saved ones with the form's values over them.
 export function readSettings() {
@@ -63,5 +94,7 @@ export function formSettings() {
     fragment_length: f.fragment_length.value.trim() || "100-200",
     fragment_interval: f.fragment_interval.value.trim() || "10-20",
     fragment_sni: f.fragment_sni.checked,
+    ...readProbe(f),
+    ...readAdvanced(f),
   };
 }

@@ -3,6 +3,7 @@ import { aboutMarkup } from "../../widgets/about/index.js";
 import { saveBarMarkup } from "../../widgets/save-bar/index.js";
 import { settingsTabsMarkup } from "../../widgets/settings-tabs/index.js";
 import { adblockMarkup } from "./tabs/adblock.js";
+import { advancedMarkup } from "./tabs/advanced.js";
 import { appsMarkup } from "./tabs/apps.js";
 import { autoMarkup } from "./tabs/auto.js";
 import { dnsMarkup } from "./tabs/dns.js";
@@ -26,6 +27,7 @@ export const settingsMarkup = `\n${[
   appsMarkup,
   tlsMarkup,
   subsTabMarkup,
+  advancedMarkup,
   saveBarMarkup,
   `        </form>`,
 ].join("\n")}\n      `;

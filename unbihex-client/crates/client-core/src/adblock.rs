@@ -129,7 +129,7 @@ pub fn is_due(status: &AdblockStatus, settings: &Settings, now: u64) -> bool {
     status.lists != lists(settings)
         || status
             .updated_at
-            .is_none_or(|t| now.saturating_sub(t) >= crate::geo::UPDATE_EVERY)
+            .is_none_or(|t| now.saturating_sub(t) >= settings.advanced_effective().geo_update_secs())
 }
 
 /// Служебные имена, которые никогда не блокируем.

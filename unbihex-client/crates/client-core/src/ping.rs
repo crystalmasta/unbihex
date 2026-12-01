@@ -1,17 +1,22 @@
 //! Server delay tests.
 //!
 //! "Real" delay (GET or HEAD): the engine's own outbound opens a stream through the
-//! server to a 204 endpoint and the time until the HTTP status line arrives is
-//! measured. This checks the whole chain (TCP, TLS, protocol, server's internet
+//! server to the probe address ([`crate::model::Settings::probe_url`], by default
+//! Google's `generate_204`) and the time until the HTTP status line arrives is
+//! measured. Any 2xx status is an answer (204 from `generate_204`, 200 from
+//! Apple's captive check); a redirect or an error is not. When the main address
+//! fails and a fallback is set, the fallback decides: an answer from it means
+//! the server is alive. Each attempt has the full [`TIMEOUT`]. This checks the whole chain (TCP, TLS, protocol, server's internet
 //! access). TCP and ICMP only show that the server address answers.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use unbihex_engine::address::TargetAddr;
-use unbihex_engine::config::OutboundConfig;
+use unbihex_engine::config::{OutboundConfig, TlsConfig};
+use unbihex_engine::outbound::tls::TlsClient;
 use unbihex_engine::dns::{DnsClient, Resolver};
 use unbihex_engine::net::{InterfaceBinding, ProtectFn, SocketFactory};
 use unbihex_engine::outbound::{OutboundContext, build_outbounds};
@@ -20,8 +25,10 @@ use unbihex_engine::session::{Network, Session};
 use crate::error::{ClientError, Result};
 use crate::model::{PingMethod, Server};
 
-/// Endpoint that answers `204 No Content` over plain HTTP.
-pub const TEST_HOST: &str = "cp.cloudflare.com";
+/// Default probe address: Google's, answers `204 No Content`.
+pub const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
+/// Longest probe address accepted.
+const MAX_PROBE_URL: usize = 512;
 /// Overall limit for one test.
 pub const TIMEOUT: Duration = Duration::from_secs(8);
 /// How long an ICMP echo waits: inside `TIMEOUT`, so a lost reply reads as a timeout.
@@ -36,6 +43,79 @@ pub struct PingEnv {
     pub protect: Option<ProtectFn>,
     /// Use our own DNS client instead of the OS (needed while the TUN answers with fake IPs).
     pub own_dns: Option<unbihex_engine::config::DnsConfig>,
+    /// The addresses the real delay requests.
+    pub probe: ProbeSpec,
+}
+
+/// The probe addresses: the main one and the one tried when it fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeSpec {
+    /// Main address.
+    pub primary: String,
+    /// Tried after a failure of the main one.
+    pub fallback: Option<String>,
+}
+
+impl Default for ProbeSpec {
+    fn default() -> Self {
+        ProbeSpec { primary: DEFAULT_PROBE_URL.into(), fallback: None }
+    }
+}
+
+/// A probe address taken apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeUrl {
+    /// `https://`.
+    pub tls: bool,
+    /// Host as written (IPv6 in brackets).
+    pub host: String,
+    /// Port (the scheme's own when not written).
+    pub port: u16,
+    /// `host` or `host:port`, for the `Host` header.
+    pub authority: String,
+    /// Path and query.
+    pub path: String,
+}
+
+/// Parses and checks a probe address: `http://` or `https://`, a host, no
+/// login, not absurdly long.
+pub fn parse_probe_url(s: &str) -> Result<ProbeUrl> {
+    let s = s.trim();
+    let bad = |why: &str| ClientError::Input(format!("адрес проверки связи «{s}»: {why}"));
+    if s.len() > MAX_PROBE_URL {
+        return Err(bad("слишком длинный"));
+    }
+    unbihex_engine::config::check_probe_url(s).map_err(|_| bad("нужен адрес вида http:// или https://"))?;
+    let u = url::Url::parse(s).map_err(|_| bad("не разобран"))?;
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err(bad("логин и пароль в адресе не нужны"));
+    }
+    let host = u.host_str().ok_or_else(|| bad("нет имени сервера"))?.to_string();
+    let tls = u.scheme() == "https";
+    let port = u.port_or_known_default().unwrap_or(if tls { 443 } else { 80 });
+    let authority = match u.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.clone(),
+    };
+    let path = match u.query() {
+        Some(q) => format!("{}?{q}", u.path()),
+        None => u.path().to_string(),
+    };
+    Ok(ProbeUrl { tls, host, port, authority, path })
+}
+
+/// Whether the status line of an answer is a success: any 2xx.
+fn status_ok(head: &str) -> std::result::Result<(), String> {
+    let code = head
+        .strip_prefix("HTTP/1.")
+        .and_then(|_| head.get(9..12))
+        .and_then(|c| c.parse::<u16>().ok())
+        .ok_or_else(|| "сервер не вернул HTTP-ответ".to_string())?;
+    if (200..300).contains(&code) {
+        Ok(())
+    } else {
+        Err(format!("проверка вернула HTTP {code}"))
+    }
 }
 
 /// The method that really runs for `server`. Through a chain only the real test
@@ -51,22 +131,43 @@ pub fn effective_method(server: &Server, method: PingMethod) -> PingMethod {
 /// Measures the delay to `server` with `method`, in milliseconds.
 pub async fn measure(server: &Server, method: PingMethod, env: &PingEnv) -> Result<u32> {
     let method = effective_method(server, method);
-    let fut = async {
-        match method {
-            PingMethod::ProxyGet => http_delay(server, env, "GET").await,
-            PingMethod::ProxyHead => http_delay(server, env, "HEAD").await,
-            // Hysteria 2 listens on UDP: a TCP connect to its port says nothing.
-            PingMethod::Tcp if server.protocol == "hysteria2" => {
-                http_delay(server, env, "GET").await
-            }
-            PingMethod::Tcp => tcp_delay(server, env).await,
-            PingMethod::Icmp => icmp_delay(server, env).await,
-        }
-    };
+    let d = match method {
+        PingMethod::ProxyGet => probe_delay(server, env, "GET").await,
+        PingMethod::ProxyHead => probe_delay(server, env, "HEAD").await,
+        // Hysteria 2 listens on UDP: a TCP connect to its port says nothing.
+        PingMethod::Tcp if server.protocol == "hysteria2" => probe_delay(server, env, "GET").await,
+        PingMethod::Tcp => timed(tcp_delay(server, env)).await,
+        PingMethod::Icmp => timed(icmp_delay(server, env)).await,
+    }?;
+    Ok(d.as_millis().min(u128::from(u32::MAX)) as u32)
+}
+
+/// `fut` within [`TIMEOUT`].
+async fn timed(fut: impl std::future::Future<Output = Result<Duration>>) -> Result<Duration> {
     match tokio::time::timeout(TIMEOUT, fut).await {
-        Ok(Ok(d)) => Ok(d.as_millis().min(u128::from(u32::MAX)) as u32),
-        Ok(Err(e)) => Err(e),
+        Ok(r) => r,
         Err(_) => Err(ClientError::State("таймаут".into())),
+    }
+}
+
+/// The delay through the main address, or through the fallback when that fails
+/// (the main address's error is the one reported).
+async fn probe_delay(server: &Server, env: &PingEnv, method: &str) -> Result<Duration> {
+    first_answer(&env.probe, |url| async move { timed(http_delay(server, env, method, &url)).await }).await
+}
+
+/// Tries the main address, then the fallback.
+async fn first_answer<F, Fut>(probe: &ProbeSpec, attempt: F) -> Result<Duration>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Duration>>,
+{
+    match attempt(probe.primary.clone()).await {
+        Ok(d) => Ok(d),
+        Err(e) => match &probe.fallback {
+            Some(fb) => attempt(fb.clone()).await.map_err(|_| e),
+            None => Err(e),
+        },
     }
 }
 
@@ -96,8 +197,9 @@ pub(crate) async fn server_ip(resolver: &Resolver, host: &str) -> Result<IpAddr>
         .ok_or_else(|| ClientError::Engine(unbihex_engine::Error::Dns(format!("{host}: нет адресов"))))
 }
 
-/// GET or HEAD through the server: time until the HTTP status line arrives.
-async fn http_delay(server: &Server, env: &PingEnv, method: &str) -> Result<Duration> {
+/// GET or HEAD of `url` through the server: time until the HTTP status line arrives.
+async fn http_delay(server: &Server, env: &PingEnv, method: &str, url: &str) -> Result<Duration> {
+    let probe = parse_probe_url(url)?;
     // With `via` the servers in front are built first and the test rides through them.
     let cfgs = crate::plan::test_outbounds(server)?
         .into_iter()
@@ -114,7 +216,22 @@ async fn http_delay(server: &Server, env: &PingEnv, method: &str) -> Result<Dura
         .await?
         .pop()
         .ok_or_else(|| ClientError::State("нет выхода для проверки".into()))?;
-    let target: TargetAddr = format!("{TEST_HOST}:80").parse()?;
+    let target: TargetAddr = format!("{}:{}", probe.host, probe.port).parse()?;
+    let tls = if probe.tls {
+        let host = probe.host.trim_matches(['[', ']']);
+        let cfg = TlsConfig {
+            enabled: true,
+            sni: Some(host.to_string()),
+            alpn: vec!["http/1.1".into()],
+            pinned_sha256: Vec::new(),
+            allow_insecure: false,
+            trusted_sha256: Vec::new(),
+            fingerprint: Some("none".into()),
+        };
+        Some(TlsClient::new(&cfg, host)?)
+    } else {
+        None
+    };
     let sess = Session {
         network: Network::Tcp,
         source: None,
@@ -124,9 +241,24 @@ async fn http_delay(server: &Server, env: &PingEnv, method: &str) -> Result<Dura
     };
     // The first test also pays for DNS of the server; measure from here.
     let start = Instant::now();
-    let mut stream = outbound.connect_tcp(&sess).await?;
+    let stream = outbound.connect_tcp(&sess).await?;
+    let mut stream: unbihex_engine::outbound::BoxStream = match &tls {
+        Some(t) => Box::new(t.connect(stream).await?),
+        None => stream,
+    };
+    request_status(&mut stream, method, &probe).await?;
+    Ok(start.elapsed())
+}
+
+/// Sends the request and reads the status line; Ok only for a 2xx.
+async fn request_status<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    method: &str,
+    probe: &ProbeUrl,
+) -> Result<()> {
     let req = format!(
-        "{method} /generate_204 HTTP/1.1\r\nHost: {TEST_HOST}\r\nUser-Agent: unbihex\r\nConnection: close\r\n\r\n"
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: unbihex\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        probe.path, probe.authority
     );
     stream.write_all(req.as_bytes()).await?;
     stream.flush().await?;
@@ -140,10 +272,7 @@ async fn http_delay(server: &Server, env: &PingEnv, method: &str) -> Result<Dura
         n += r;
     }
     let head = String::from_utf8_lossy(&buf[..n]);
-    if !head.starts_with("HTTP/1.") {
-        return Err(unbihex_engine::Error::protocol("сервер не вернул HTTP-ответ").into());
-    }
-    Ok(start.elapsed())
+    status_ok(&head).map_err(|e| unbihex_engine::Error::protocol(e).into())
 }
 
 /// A TCP connect to the server port.
@@ -436,6 +565,64 @@ mod tests {
         with_ip.extend_from_slice(&reply);
         assert!(icmp::is_our_reply(&with_ip, false, 7));
         assert!(icmp::is_our_reply(&[129, 0, 0, 0, 0, 0, 0, 7], true, 7));
+    }
+
+    #[test]
+    fn probe_addresses_are_checked() {
+        let p = parse_probe_url(DEFAULT_PROBE_URL).unwrap();
+        assert_eq!((p.tls, p.host.as_str(), p.port, p.path.as_str()), (true, "www.gstatic.com", 443, "/generate_204"));
+        let p = parse_probe_url(" http://captive.apple.com/hotspot-detect.html ").unwrap();
+        assert_eq!((p.tls, p.port, p.authority.as_str()), (false, 80, "captive.apple.com"));
+        let p = parse_probe_url("http://[::1]:8080/x?a=1").unwrap();
+        assert_eq!((p.host.as_str(), p.authority.as_str(), p.path.as_str()), ("[::1]", "[::1]:8080", "/x?a=1"));
+        for bad in ["", "ftp://x/", "example.com/x", "https://", "http://u:p@example.com/", "file:///etc/passwd"] {
+            assert!(parse_probe_url(bad).is_err(), "{bad}");
+        }
+        assert!(parse_probe_url(&format!("https://e.com/{}", "a".repeat(600))).is_err());
+    }
+
+    /// A one-shot server answering with `status_line`.
+    async fn answer(status_line: &'static str) -> std::result::Result<(), String> {
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let _ = server.read(&mut buf).await;
+            let _ = server.write_all(format!("{status_line}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await;
+        });
+        let p = parse_probe_url("http://probe.test/generate_204").unwrap();
+        request_status(&mut client, "GET", &p).await.map_err(|e| e.to_string())
+    }
+
+    #[tokio::test]
+    async fn any_2xx_is_an_answer_and_nothing_else() {
+        assert!(answer("HTTP/1.1 204 No Content").await.is_ok());
+        assert!(answer("HTTP/1.1 200 OK").await.is_ok());
+        for bad in ["HTTP/1.1 302 Found", "HTTP/1.1 404 Not Found", "HTTP/1.1 500 Oops", "SSH-2.0-x"] {
+            assert!(answer(bad).await.is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fallback_decides_when_the_main_address_fails() {
+        let tried = parking_lot::Mutex::new(Vec::new());
+        let attempt = |url: String| {
+            tried.lock().push(url.clone());
+            let ok = url == "http://b/";
+            async move { if ok { Ok(Duration::from_millis(7)) } else { Err(ClientError::State("таймаут".into())) } }
+        };
+        let both = ProbeSpec { primary: "http://a/".into(), fallback: Some("http://b/".into()) };
+        assert_eq!(first_answer(&both, &attempt).await.unwrap(), Duration::from_millis(7));
+        assert_eq!(*tried.lock(), ["http://a/", "http://b/"]);
+        // Without a fallback the failure stands; with both failing, the main one's error.
+        let alone = ProbeSpec { primary: "http://a/".into(), fallback: None };
+        assert!(first_answer(&alone, &attempt).await.is_err());
+        let none = ProbeSpec { primary: "http://a/".into(), fallback: Some("http://c/".into()) };
+        assert!(first_answer(&none, &attempt).await.is_err());
+        // The main address answers: the fallback is not asked.
+        tried.lock().clear();
+        let main_ok = ProbeSpec { primary: "http://b/".into(), fallback: Some("http://a/".into()) };
+        assert!(first_answer(&main_ok, &attempt).await.is_ok());
+        assert_eq!(*tried.lock(), ["http://b/"]);
     }
 
     #[test]

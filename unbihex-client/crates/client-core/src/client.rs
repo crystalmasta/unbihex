@@ -20,6 +20,19 @@ use crate::subscription::{Device, FetchOptions, JSON_USER_AGENT, fallback_name, 
 const STATE_FILE: &str = "state.json";
 /// Shortest LAN proxy password a user may set (generated ones are 32 characters).
 const MIN_LAN_PASSWORD: usize = 8;
+/// A server to build a config on when a patch is checked with none selected.
+const DRY_RUN_SERVER: &str = "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls#check";
+
+/// A TUN interface name the OS takes: up to 15 characters of letters, digits, `_`, `-`, `.`.
+fn check_tun_name(name: &str) -> Result<()> {
+    let n = name.trim();
+    if n.len() > 15 || !n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        return Err(ClientError::Input(
+            "имя интерфейса туннеля: до 15 символов, буквы, цифры, «_», «-» и «.»".into(),
+        ));
+    }
+    Ok(())
+}
 /// Delay tests running at the same time.
 /// What trusting a subscription's certificates came to.
 #[derive(Debug, Default, Clone, Copy, Serialize)]
@@ -517,6 +530,28 @@ impl Client {
                 )));
             }
         }
+        s.probe_url = s.probe_url.trim().to_string();
+        if s.probe_url.is_empty() {
+            s.probe_url = crate::ping::DEFAULT_PROBE_URL.into();
+        }
+        crate::ping::parse_probe_url(&s.probe_url)?;
+        s.probe_url_fallback = s.probe_url_fallback.trim().to_string();
+        if !s.probe_url_fallback.is_empty() {
+            crate::ping::parse_probe_url(&s.probe_url_fallback)?;
+        }
+        s.advanced.fakeip_range = s.advanced.fakeip_range.trim().to_string();
+        s.advanced.validate()?;
+        check_tun_name(&s.tun_name)?;
+        if let Some(m) = s.default_mark
+            && m == 0
+        {
+            return Err(ClientError::Input("метка сокетов (fwmark) не может быть 0".into()));
+        }
+        crate::advanced::check_patch_text(&s.config_patch)?;
+        s.config_patch = s.config_patch.trim().to_string();
+        if self.data.read().settings.dev_mode && !s.config_patch.is_empty() {
+            self.check_patch(&s)?;
+        }
         s.geo_srs_url = s.geo_srs_url.trim().to_string();
         if !s.geo_srs_url.is_empty() {
             let ok = url::Url::parse(&s.geo_srs_url).is_ok_and(|u| crate::subscription::is_safe_url(&u));
@@ -565,6 +600,51 @@ impl Client {
         })
     }
 
+    /// Dry run of the merge patch of `s` (developer mode) over the config the
+    /// selected server would get; with no server to build on, only the syntax is
+    /// checked (the engine checks it again at connect).
+    fn check_patch(&self, s: &Settings) -> Result<()> {
+        let probe = Settings { dev_mode: true, ..s.clone() };
+        let servers = self
+            .connect_servers()
+            .ok()
+            .or_else(|| crate::links::parse_server(DRY_RUN_SERVER).ok().map(|x| vec![x]))
+            .unwrap_or_default();
+        let (geo, target) = (self.geo(), crate::plan::preview_target(&probe));
+        if crate::plan::base_config(&servers, &probe, &geo, target).is_err() {
+            return Ok(());
+        }
+        crate::plan::patched_config(&servers, &probe, &geo, target).map(|_| ())
+    }
+
+    /// Developer mode: the config the engine would run with for `s` (the form's
+    /// values, saved or not), secrets masked. Read-only.
+    pub fn preview_config(&self, mut s: Settings) -> Result<String> {
+        let saved = self.settings();
+        if !saved.dev_mode {
+            return Err(ClientError::State("доступно только в режиме разработчика".into()));
+        }
+        s.dev_mode = true;
+        s.advanced.fakeip_range = s.advanced.fakeip_range.trim().to_string();
+        s.advanced.validate()?;
+        crate::advanced::check_patch_text(&s.config_patch)?;
+        let servers = self.connect_servers()?;
+        let value = crate::plan::patched_config(&servers, &s, &self.geo(), crate::plan::preview_target(&s))?;
+        let mut text = serde_json::to_string_pretty(&crate::advanced::mask_secrets(&value))?;
+        for secret in crate::redact::secrets(&self.snapshot()) {
+            text = text.replace(&secret, "***");
+        }
+        Ok(text)
+    }
+
+    /// Where and how server tests leave the device, with the probe addresses of
+    /// the settings.
+    pub fn ping_env(&self) -> crate::ping::PingEnv {
+        let mut env = self.controller.ping_env();
+        env.probe = self.settings().probe();
+        env
+    }
+
     /// The selected server, checked for engine support.
     pub fn selected_server(&self) -> Result<Server> {
         let d = self.data.read();
@@ -606,7 +686,7 @@ impl Client {
                 })
                 .collect()
         };
-        let env = self.controller.ping_env();
+        let env = self.ping_env();
         let method = self.settings().ping_method;
         let sem = Arc::new(tokio::sync::Semaphore::new(PING_PARALLEL));
         let on_result = Arc::new(on_result);
@@ -705,7 +785,7 @@ impl Client {
     /// (never a direct TCP or ICMP to a later one).
     pub async fn ping_chain(&self, hops: Vec<Uuid>) -> Result<PingResult> {
         let target = self.chain_ping_target(&hops)?;
-        let env = self.controller.ping_env();
+        let env = self.ping_env();
         let method = self.settings().ping_method;
         let id = target.id;
         Ok(match measure(&target, method, &env).await {
@@ -730,7 +810,7 @@ impl Client {
         if prefix.len() >= usize::from(chain::ENGINE_MAX_CHAIN) {
             return Err(ClientError::Input("в цепочке от 1 до 3 серверов".into()));
         }
-        let env = self.controller.ping_env();
+        let env = self.ping_env();
         let method = self.settings().ping_method;
         let sem = Arc::new(tokio::sync::Semaphore::new(trust::PROBE_PARALLEL));
         let mut set = tokio::task::JoinSet::new();
@@ -1106,7 +1186,7 @@ impl Client {
     pub async fn update_geodata_if_due(&self) -> Option<Result<crate::model::GeoStatus>> {
         let (auto, due) = {
             let d = self.data.read();
-            (d.settings.geo_auto_update, crate::geo::is_due(&d.geo, now_secs()))
+            (d.settings.geo_auto_update, crate::geo::is_due(&d.geo, now_secs(), d.settings.advanced_effective().geo_update_secs()))
         };
         if auto && due {
             Some(self.update_geodata().await)
@@ -1313,6 +1393,76 @@ mod tests {
         let d = std::env::temp_dir().join(format!("unbihex-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[tokio::test]
+    async fn developer_settings_are_checked_before_they_are_saved() {
+        let dir = tmp();
+        let client = Client::open(&dir).unwrap();
+        let base = client.settings();
+        // Probe addresses: http or https only, no login, empty means the default.
+        for bad in ["ftp://x/", "example.com", "http://u:p@e.com/", "https://"] {
+            let r = client.set_settings(Settings { probe_url: bad.into(), ..base.clone() });
+            assert!(matches!(r, Err(ClientError::Input(_))), "{bad}");
+            let r = client.set_settings(Settings { probe_url_fallback: bad.into(), ..base.clone() });
+            assert!(matches!(r, Err(ClientError::Input(_))), "fallback {bad}");
+        }
+        client
+            .set_settings(Settings {
+                probe_url: " http://captive.apple.com/hotspot-detect.html ".into(),
+                probe_url_fallback: "https://cp.cloudflare.com/generate_204".into(),
+                ..base.clone()
+            })
+            .unwrap();
+        assert_eq!(client.settings().probe_url, "http://captive.apple.com/hotspot-detect.html");
+        client.set_settings(Settings { probe_url: String::new(), ..base.clone() }).unwrap();
+        assert_eq!(client.settings().probe_url, crate::ping::DEFAULT_PROBE_URL);
+        // Ranges.
+        let mut adv = base.advanced.clone();
+        adv.tcp_idle_secs = 1;
+        let r = client.set_settings(Settings { advanced: adv, ..base.clone() });
+        assert!(matches!(r, Err(ClientError::Input(_))));
+        // A malformed patch is refused at once; a patch the engine refuses only in
+        // developer mode (the mode is not set by a settings save).
+        let r = client.set_settings(Settings { config_patch: "[1]".into(), ..base.clone() });
+        assert!(matches!(r, Err(ClientError::Input(_))));
+        let bad = r#"{"route":{"final":"nowhere"}}"#;
+        client.set_settings(Settings { config_patch: bad.into(), ..base.clone() }).unwrap();
+        client.set_dev_mode(true).await.unwrap();
+        let r = client.set_settings(Settings { config_patch: bad.into(), ..base.clone() });
+        assert!(r.is_err(), "refused in developer mode");
+        let ok = r#"{"limits":{"tcp_idle_secs":99}}"#;
+        client.set_settings(Settings { config_patch: ok.into(), ..base.clone() }).unwrap();
+        assert_eq!(client.settings().config_patch, ok);
+        assert!(client.settings().dev_mode, "a save does not touch the mode");
+        drop(client);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_preview_masks_secrets_and_needs_developer_mode() {
+        let dir = tmp();
+        let client = Client::open(&dir).unwrap();
+        let uuid = "b831381d-6324-4d53-ad4f-8cda48b30811";
+        let server = crate::links::parse_server(&format!("vless://{uuid}@a.example:443?security=tls#A")).unwrap();
+        client
+            .mutate(|d| {
+                d.selected = Some(server.id);
+                d.servers.push(server);
+                Ok(())
+            })
+            .unwrap();
+        let base = client.settings();
+        assert!(client.preview_config(base.clone()).is_err(), "not in developer mode");
+        client.set_dev_mode(true).await.unwrap();
+        let patch = r#"{"limits":{"tcp_idle_secs":99}}"#;
+        let text = client.preview_config(Settings { config_patch: patch.into(), ..base }).unwrap();
+        assert!(text.contains("\"tcp_idle_secs\": 99"), "{text}");
+        assert!(text.contains("a.example"), "the server stays readable: {text}");
+        assert!(!text.contains(uuid), "{text}");
+        assert!(text.contains("***"));
+        drop(client);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     // By dubr1k (github.com/dubr1k), PR #32.

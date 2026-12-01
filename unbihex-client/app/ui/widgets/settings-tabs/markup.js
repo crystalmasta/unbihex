@@ -9,4 +9,5 @@ export const settingsTabsMarkup = `        <div class="tabs" id="settings-tabs" 
           <button type="button" class="tab" role="tab" data-tab="apps" id="tab-apps">Приложения</button>
           <button type="button" class="tab" role="tab" data-tab="tls">TLS</button>
           <button type="button" class="tab" role="tab" data-tab="subs">Подписки</button>
+          <button type="button" class="tab" role="tab" data-tab="advanced" id="tab-advanced" hidden>Расширенные</button>
         </div>`;
