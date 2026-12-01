@@ -11,7 +11,13 @@ export const routingMarkup = `          <fieldset data-tab="routing">
           <fieldset data-tab="routing">
             <legend>Базы правил (geosite / geoip)</legend>
             <p class="hint" id="geo-status">Не скачаны.</p>
-            <div class="form-actions"><button type="button" class="btn" id="geo-update">Скачать / обновить базы</button></div>
+            <ul class="hint" id="geo-files"></ul>
+            <div class="form-actions">
+              <button type="button" class="btn" id="geo-update">Обновить базы</button>
+              <button type="button" class="btn" id="geo-full">Скачать полные базы (.dat, ~108 МБ)</button>
+            </div>
+            <p class="hint">Скачиваются только используемые категории (.srs, около 1 МБ). Полные базы нужны лишь для категорий, которых нет в .srs.</p>
+            <label><span class="lbl">.srs, базовый адрес (https)</span><input name="geo_srs_url" /></label>
             <label><span class="lbl">geosite.dat</span><input name="geosite_url" /></label>
             <label><span class="lbl">geoip.dat</span><input name="geoip_url" /></label>
             <label class="check"><input name="geo_auto_update" type="checkbox" /> <span>Обновлять раз в неделю</span></label>

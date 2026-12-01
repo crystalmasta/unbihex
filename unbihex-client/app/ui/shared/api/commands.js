@@ -44,6 +44,7 @@ export const removeSubscription = (id) => invoke("remove_subscription", { id });
 
 // Rule databases and ad-blocking lists
 export const updateGeodata = () => invoke("update_geodata");
+export const updateGeodataFull = () => invoke("update_geodata_full");
 export const updateAdblock = () => invoke("update_adblock");
 export const adblockPresets = () => invoke("adblock_presets");
 

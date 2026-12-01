@@ -64,6 +64,7 @@ export function fillSettings() {
   renderDevSettings();
   f.geosite_url.value = s.geosite_url;
   f.geoip_url.value = s.geoip_url;
+  f.geo_srs_url.value = s.geo_srs_url;
   f.geo_auto_update.checked = s.geo_auto_update;
   f.fragment_preset.value = s.fragment_preset || "off";
   $("#fragment-custom").hidden = f.fragment_preset.value !== "custom";

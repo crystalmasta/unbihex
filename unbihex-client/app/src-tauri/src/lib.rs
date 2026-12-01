@@ -824,6 +824,17 @@ async fn update_geodata(
 }
 
 #[tauri::command]
+async fn update_geodata_full(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<unbihex_client_core::GeoStatus, String> {
+    let status = state.client.update_geodata_full().await.map_err(err)?;
+    notify(&app);
+    let _ = reconnect_if_connected(&app, &state).await;
+    Ok(status)
+}
+
+#[tauri::command]
 async fn update_adblock(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1538,6 +1549,7 @@ pub fn run() {
             check_update,
             install_update,
             update_geodata,
+            update_geodata_full,
             update_adblock,
             adblock_presets,
             relaunch_admin,

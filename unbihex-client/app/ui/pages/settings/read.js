@@ -52,6 +52,7 @@ export function formSettings() {
     log_level: f.log_level.value,
     geosite_url: f.geosite_url.value.trim(),
     geoip_url: f.geoip_url.value.trim(),
+    geo_srs_url: f.geo_srs_url.value.trim(),
     geo_auto_update: f.geo_auto_update.checked,
     adblock: f.adblock.checked,
     adblock_lists: [
