@@ -52,6 +52,7 @@ jobs:
       - name: UI imports and chains smoke test
         working-directory: unbihex-client
         run: |
+          node app/ui/tools/check-syntax.mjs
           node app/ui/tools/check-imports.mjs
           node app/ui/tools/chains-smoke.mjs
       - name: UI tests

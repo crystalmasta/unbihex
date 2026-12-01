@@ -59,14 +59,10 @@ export async function confirmWeakPatch(settings) {
     return false;
   }
   if (!warnings.length) return true;
-  el.textContent = warnings.join("
-");
+  el.textContent = warnings.join("\n");
   el.style.whiteSpace = "pre-line";
   el.hidden = false;
-  return confirm(`${warnings.join("
-")}
-
-Сохранить патч всё равно?`);
+  return confirm(`${warnings.join("\n")}\n\nСохранить патч всё равно?`);
 }
 
 function hidePreview() {
