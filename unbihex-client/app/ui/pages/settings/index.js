@@ -9,7 +9,7 @@ import { initSaveBar } from "../../widgets/save-bar/index.js";
 import { initSettingsTabs, showSettingsTab } from "../../widgets/settings-tabs/index.js";
 import { initAdblock } from "./adblock.js";
 import { advancedSettingsProblem } from "./advanced-fields.js";
-import { initAdvanced } from "./advanced.js";
+import { confirmWeakPatch, initAdvanced } from "./advanced.js";
 import { initControls } from "./controls.js";
 import { checkSettingsDirty } from "./dirty.js";
 import { initDns } from "./dns.js";
@@ -57,7 +57,9 @@ export function initSettings() {
       toast(adv, "error");
       return;
     }
-    applySettings(settings, "Настройки сохранены");
+    confirmWeakPatch(settings).then((ok) => {
+      if (ok) applySettings(settings, "Настройки сохранены", true);
+    });
   });
   form.addEventListener("input", checkSettingsDirty);
   form.addEventListener("change", checkSettingsDirty);

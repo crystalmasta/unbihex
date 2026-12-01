@@ -49,7 +49,7 @@ test("a zero socket buffer means the system decides", () => {
 
 test("the fake IP range must be an IPv4 network from /8 to /24", () => {
   const at = (v) => advancedProblem({ ...advancedDefaults().advanced, fakeip_range: v });
-  assert.equal(at("100.64.0.0/10"), null);
+  assert.equal(at("198.18.0.0/16"), null);
   assert.equal(at("198.18.0.0/24"), null);
   for (const bad of ["", "198.18.0.0", "198.18.0.0/25", "198.18.0.0/7", "300.1.1.1/16", "::1/64", "a.b.c.d/8"]) {
     assert.match(at(bad), /IPv4-сеть/, bad);

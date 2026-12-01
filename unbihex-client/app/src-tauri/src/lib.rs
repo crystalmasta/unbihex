@@ -641,6 +641,7 @@ async fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: Settings,
+    confirm_patch: Option<bool>,
 ) -> Result<Option<ConnectionInfo>, String> {
     // Windows: autostart is touched only when the switches change, so saving
     // other settings neither rewrites it nor undoes a switch-off made in the
@@ -652,7 +653,10 @@ async fn save_settings(
         (now != want).then_some((now, want))
     };
     let log_level = settings.log_level.clone();
-    state.client.set_settings(settings).map_err(err)?;
+    state
+        .client
+        .set_settings_confirmed(settings, confirm_patch.unwrap_or(false))
+        .map_err(err)?;
     logs::set_level(&state.level, &log_level);
     // The whitelist mode switched on or off by hand applies at once; the
     // reconnect below takes its template and routing.
@@ -1557,6 +1561,7 @@ pub fn run() {
             android_apps,
             devmode::set_dev_mode,
             devmode::preview_config,
+            devmode::patch_warnings,
             devmode::journal_page,
             devmode::journal_clear,
             devmode::report_save,

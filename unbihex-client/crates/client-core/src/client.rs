@@ -507,7 +507,13 @@ impl Client {
     }
 
     /// Replaces the settings (keeps the device id and the LAN password).
-    pub fn set_settings(&self, mut s: Settings) -> Result<()> {
+    pub fn set_settings(&self, s: Settings) -> Result<()> {
+        self.set_settings_confirmed(s, false)
+    }
+
+    /// [`Self::set_settings`]; `confirmed` means the user has seen the warnings of a
+    /// changed config patch ([`Self::patch_warnings`]) and accepts them.
+    pub fn set_settings_confirmed(&self, mut s: Settings, confirmed: bool) -> Result<()> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         crate::plan::validate_proxy_ports(&s)?;
         // The LAN proxy is open to the whole network: no guessable passwords.
@@ -541,6 +547,10 @@ impl Client {
         }
         s.advanced.fakeip_range = s.advanced.fakeip_range.trim().to_string();
         s.advanced.validate()?;
+        if s.advanced.custom_fakeip() {
+            let d = self.data.read();
+            crate::advanced::check_fakeip_servers(&s.advanced.fakeip_range, d.servers.iter().map(|x| x.host.as_str()))?;
+        }
         check_tun_name(&s.tun_name)?;
         if let Some(m) = s.default_mark
             && m == 0
@@ -551,6 +561,15 @@ impl Client {
         s.config_patch = s.config_patch.trim().to_string();
         if self.data.read().settings.dev_mode && !s.config_patch.is_empty() {
             self.check_patch(&s)?;
+            if !confirmed && s.config_patch != self.data.read().settings.config_patch.trim() {
+                let warnings = self.patch_warnings(&s)?;
+                if !warnings.is_empty() {
+                    return Err(ClientError::Input(format!(
+                        "Патч ослабляет защиту, нужно подтверждение: {}",
+                        warnings.join("; ")
+                    )));
+                }
+            }
         }
         s.geo_srs_url = s.geo_srs_url.trim().to_string();
         if !s.geo_srs_url.is_empty() {
@@ -604,6 +623,12 @@ impl Client {
     /// selected server would get; with no server to build on, only the syntax is
     /// checked (the engine checks it again at connect).
     fn check_patch(&self, s: &Settings) -> Result<()> {
+        self.patch_configs(s).map(|_| ())
+    }
+
+    /// The config without and with the patch of `s`; `None` when there is no
+    /// server config to build on.
+    fn patch_configs(&self, s: &Settings) -> Result<Option<(serde_json::Value, serde_json::Value)>> {
         let probe = Settings { dev_mode: true, ..s.clone() };
         let servers = self
             .connect_servers()
@@ -611,10 +636,24 @@ impl Client {
             .or_else(|| crate::links::parse_server(DRY_RUN_SERVER).ok().map(|x| vec![x]))
             .unwrap_or_default();
         let (geo, target) = (self.geo(), crate::plan::preview_target(&probe));
-        if crate::plan::base_config(&servers, &probe, &geo, target).is_err() {
-            return Ok(());
+        let Ok(base) = crate::plan::base_config(&servers, &probe, &geo, target) else {
+            return Ok(None);
+        };
+        let patched = crate::plan::patched_config(&servers, &probe, &geo, target)?;
+        Ok(Some((base, patched)))
+    }
+
+    /// What the config patch of `s` weakens in the resulting config (traffic past
+    /// the server, blocking, TUN routes); empty when nothing.
+    pub fn patch_warnings(&self, s: &Settings) -> Result<Vec<String>> {
+        crate::advanced::check_patch_text(&s.config_patch)?;
+        if s.config_patch.trim().is_empty() {
+            return Ok(Vec::new());
         }
-        crate::plan::patched_config(&servers, &probe, &geo, target).map(|_| ())
+        Ok(self
+            .patch_configs(s)?
+            .map(|(base, patched)| crate::advanced::patch_weakenings(&base, &patched))
+            .unwrap_or_default())
     }
 
     /// Developer mode: the config the engine would run with for `s` (the form's
@@ -1393,6 +1432,27 @@ mod tests {
         let d = std::env::temp_dir().join(format!("unbihex-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[tokio::test]
+    async fn a_weakening_patch_is_saved_only_when_confirmed() {
+        let dir = tmp();
+        let client = Client::open(&dir).unwrap();
+        client.set_dev_mode(true).await.unwrap();
+        let base = client.settings();
+        let weak = Settings { config_patch: r#"{"route":{"final":"direct"}}"#.into(), ..base.clone() };
+        let w = client.patch_warnings(&weak).unwrap();
+        assert_eq!(w, ["Патч пустит трафик мимо сервера: route.final = direct"]);
+        let e = client.set_settings(weak.clone()).unwrap_err().to_string();
+        assert!(e.contains("route.final = direct"), "{e}");
+        assert!(client.settings().config_patch.is_empty(), "nothing was applied");
+        client.set_settings_confirmed(weak.clone(), true).unwrap();
+        assert_eq!(client.settings().config_patch, weak.config_patch);
+        // The same patch saved again is not asked about twice.
+        client.set_settings(weak).unwrap();
+        let ok = Settings { config_patch: r#"{"limits":{"max_connections":200}}"#.into(), ..base };
+        assert!(client.patch_warnings(&ok).unwrap().is_empty());
+        client.set_settings(ok).unwrap();
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 // "Расширенные" tab (developer mode): fill, read, per-field defaults, the config
 // patch preview and the reset of the whole tab.
 import { $ } from "../../shared/lib/index.js";
-import { previewConfig } from "../../shared/api/index.js";
+import { patchWarnings, previewConfig } from "../../shared/api/index.js";
 import { store } from "../../shared/model/index.js";
 import { toast } from "../../shared/ui/index.js";
 import { ADV_FIELDS, TOP_FIELDS, advancedDefaults, advancedSettingsProblem, patchProblem } from "./advanced-fields.js";
@@ -39,6 +39,34 @@ function showPatchStatus() {
   const el = $("#patch-status");
   el.textContent = p || (f.config_patch.value.trim() ? "JSON разобран; ядро проверит итог при сохранении." : "Патча нет.");
   el.style.color = p ? "var(--bad)" : "";
+}
+
+// A changed patch that weakens the config is saved only after the user confirms
+// the list of what it weakens. Resolves to true when saving may go on.
+export async function confirmWeakPatch(settings) {
+  const S = store.S;
+  const el = $("#patch-warnings");
+  const saved = (S.data.settings.config_patch || "").trim();
+  const patch = (settings.config_patch || "").trim();
+  el.hidden = true;
+  el.textContent = "";
+  if (!S.data.settings.dev_mode || !patch || patch === saved) return true;
+  let warnings;
+  try {
+    warnings = await patchWarnings(settings);
+  } catch (e) {
+    toast(String(e), "error");
+    return false;
+  }
+  if (!warnings.length) return true;
+  el.textContent = warnings.join("
+");
+  el.style.whiteSpace = "pre-line";
+  el.hidden = false;
+  return confirm(`${warnings.join("
+")}
+
+Сохранить патч всё равно?`);
 }
 
 function hidePreview() {

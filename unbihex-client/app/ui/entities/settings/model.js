@@ -5,12 +5,12 @@ import { toast } from "../../shared/ui/index.js";
 
 // Saves `settings` as the Save button does: a connected VPN restarts with them.
 // Signals: "settings:error" (a refused save, message) and "settings:fill" (saved).
-export async function applySettings(settings, done) {
+export async function applySettings(settings, done, confirmPatch = false) {
   const before = store.S.data.settings;
   store.busy = store.S.status.connected;
   let saved = false;
   try {
-    await saveSettings(settings);
+    await saveSettings(settings, confirmPatch);
     toast(done, "ok");
     saved = true;
   } catch (err) {

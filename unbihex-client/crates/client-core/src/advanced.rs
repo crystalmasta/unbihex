@@ -235,31 +235,87 @@ impl Advanced {
     }
 }
 
-/// An IPv4 network /8–/24 that does not overlap the TUN's address.
+/// Special-purpose ranges a fake-IP network must not touch, with the reason.
+const FAKEIP_FORBIDDEN: &[(&str, &str)] = &[
+    ("0.0.0.0/8", "«этой сети» 0.0.0.0/8"),
+    ("127.0.0.0/8", "loopback 127.0.0.0/8"),
+    ("224.0.0.0/4", "multicast 224.0.0.0/4"),
+    ("240.0.0.0/4", "зарезервированным 240.0.0.0/4 (и broadcast)"),
+    ("169.254.0.0/16", "link-local 169.254.0.0/16"),
+    ("10.0.0.0/8", "частной сетью 10.0.0.0/8"),
+    ("172.16.0.0/12", "частной сетью 172.16.0.0/12"),
+    ("192.168.0.0/16", "частной сетью 192.168.0.0/16"),
+    ("100.64.0.0/10", "CGNAT 100.64.0.0/10"),
+];
+
+/// The only blocks a fake-IP network may lie in: not routed on the public
+/// Internet (benchmarking and the documentation ranges).
+const FAKEIP_ALLOWED: &[&str] = &["198.18.0.0/15", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"];
+
+fn net(s: &str) -> Ipv4Net {
+    s.parse().expect("constant network")
+}
+
+fn overlaps(a: &Ipv4Net, b: &Ipv4Net) -> bool {
+    a.contains(&b.network()) || b.contains(&a.network())
+}
+
+/// An IPv4 network /8–/24 that does not overlap the TUN's address, the special
+/// ranges (loopback, multicast, link-local, private, CGNAT) and is not routed
+/// on the public Internet.
 pub fn check_fakeip_range(s: &str) -> Result<()> {
-    let net: Ipv4Net = s.trim().parse().map_err(|_| {
+    let n: Ipv4Net = s.trim().parse().map_err(|_| {
         ClientError::Input(format!(
             "Диапазон fake-IP: «{s}» не похоже на IPv4-сеть вида 198.18.0.0/15"
         ))
     })?;
-    if !(8..=24).contains(&net.prefix_len()) {
+    if !(8..=24).contains(&n.prefix_len()) {
         return Err(ClientError::Input(
             "Диапазон fake-IP: длина префикса от /8 до /24".into(),
         ));
     }
-    if net.trunc() != net {
+    if n.trunc() != n {
         return Err(ClientError::Input(format!(
             "Диапазон fake-IP: сеть должна начинаться с {}",
-            net.trunc()
+            n.trunc()
         )));
     }
     let tun: Ipv4Addr = crate::plan::TUN_ADDRESS
         .parse()
         .unwrap_or(Ipv4Addr::new(10, 199, 233, 1));
-    if net.contains(&tun) || net.contains(&Ipv4Addr::new(10, 199, 233, 2)) {
+    if n.contains(&tun) || n.contains(&Ipv4Addr::new(10, 199, 233, 2)) {
         return Err(ClientError::Input(
             "Диапазон fake-IP пересекается с адресами туннеля".into(),
         ));
+    }
+    for (range, what) in FAKEIP_FORBIDDEN {
+        if overlaps(&n, &net(range)) {
+            return Err(ClientError::Input(format!(
+                "Диапазон fake-IP пересекается с {what}; используйте 198.18.0.0/15 или его подсеть"
+            )));
+        }
+    }
+    if !FAKEIP_ALLOWED.iter().any(|a| net(a).contains(&n)) {
+        return Err(ClientError::Input(
+            "Диапазон fake-IP: нужна сеть, не маршрутизируемая в интернете (198.18.0.0/15 или его подсеть)".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// [`check_fakeip_range`] plus: the range holds none of the servers' IP
+/// literals (`host` of a server), or their traffic would loop into fake IPs.
+pub fn check_fakeip_servers<'a>(s: &str, hosts: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    check_fakeip_range(s)?;
+    let n: Ipv4Net = s.trim().parse().map_err(|_| ClientError::Input("Диапазон fake-IP: неверная сеть".into()))?;
+    for h in hosts {
+        if let Ok(ip) = h.trim().trim_matches(['[', ']']).parse::<Ipv4Addr>()
+            && n.contains(&ip)
+        {
+            return Err(ClientError::Input(format!(
+                "Диапазон fake-IP содержит адрес сервера {ip}"
+            )));
+        }
     }
     Ok(())
 }
@@ -317,6 +373,82 @@ pub fn apply_patch(config: Value, patch_text: &str) -> Result<Value> {
     Ok(config)
 }
 
+/// What a patch weakens: differences between the config before and after it that
+/// let traffic past the server or drop the blocking, as messages for the user.
+/// Empty when the patch weakens nothing.
+pub fn patch_weakenings(before: &Value, after: &Value) -> Vec<String> {
+    const LEAK: &str = "Патч пустит трафик мимо сервера";
+    let mut out = Vec::new();
+    let final_of = |v: &Value| v["route"]["final"].as_str().map(str::to_string);
+    if final_of(after).as_deref() == Some("direct") && final_of(before).as_deref() != Some("direct") {
+        out.push(format!("{LEAK}: route.final = direct"));
+    }
+    let rules = |v: &Value| v["route"]["rules"].as_array().cloned().unwrap_or_default();
+    let (rb, ra) = (rules(before), rules(after));
+    let outbound = |r: &Value| r["outbound"].as_str().unwrap_or("").to_string();
+    let blocks = |rs: &[Value]| rs.iter().filter(|r| outbound(r) == "block").count();
+    let emptied = |rs: &[Value]| {
+        rs.iter()
+            .filter(|r| outbound(r) == "block")
+            .filter(|r| r.as_object().is_none_or(|o| o.len() <= 1))
+            .count()
+    };
+    if blocks(&ra) < blocks(&rb) {
+        out.push(format!(
+            "Патч отключит блокировку: правил с outbound block было {}, стало {}",
+            blocks(&rb),
+            blocks(&ra)
+        ));
+    } else if emptied(&ra) > emptied(&rb) {
+        out.push("Патч отключит блокировку: правило block лишено условий".into());
+    }
+    // The same match, the outbound changed from a proxy to direct.
+    let key = |r: &Value| {
+        let mut r = r.clone();
+        if let Some(o) = r.as_object_mut() {
+            o.remove("outbound");
+        }
+        r.to_string()
+    };
+    let is_proxy = |o: &str| !matches!(o, "" | "direct" | "block");
+    let mut seen = std::collections::HashSet::new();
+    for r in rb.iter().filter(|r| is_proxy(&outbound(r))) {
+        let k = key(r);
+        if ra.iter().any(|a| key(a) == k && outbound(a) == "direct") && seen.insert(k.clone()) {
+            out.push(format!("{LEAK}: правило {k} теперь ведёт в direct"));
+        }
+    }
+    let tun_routes = |v: &Value| {
+        v["inbounds"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|i| i["type"] == "tun" && i["auto_route"].as_bool().unwrap_or(false)))
+    };
+    if tun_routes(before) && !tun_routes(after) {
+        out.push(format!("{LEAK}: у туннеля выключен auto_route"));
+    }
+    let detours = |v: &Value| -> Vec<(String, String)> {
+        let Some(obs) = v["outbounds"].as_array() else {
+            return Vec::new();
+        };
+        let direct: Vec<&str> = obs
+            .iter()
+            .filter(|o| o["type"] == "direct")
+            .filter_map(|o| o["tag"].as_str())
+            .collect();
+        obs.iter()
+            .filter_map(|o| Some((o["tag"].as_str()?.to_string(), o["detour"].as_str()?.to_string())))
+            .filter(|(_, d)| direct.contains(&d.as_str()))
+            .collect()
+    };
+    let old = detours(before);
+    for (tag, d) in detours(after) {
+        if !old.contains(&(tag.clone(), d.clone())) {
+            out.push(format!("{LEAK}: outbound «{tag}» ведёт через {d} (detour)"));
+        }
+    }
+    out
+}
+
 /// Keys whose values are secrets in an engine config.
 const SECRET_KEYS: &[&str] = &[
     "uuid",
@@ -361,6 +493,12 @@ const LINK_SECRET_PARAMS: &[&str] = &[
     "secret",
     "user",
     "username",
+    "path",
+    "servicename",
+    "service_name",
+    "host",
+    "authority",
+    "headers",
 ];
 
 /// A share link with the login part and the secret parameters masked, so the
@@ -522,7 +660,7 @@ mod tests {
         }
         let mut a = Advanced {
             socket_buffer: 131_072,
-            fakeip_range: "100.64.0.0/10".into(),
+            fakeip_range: "198.18.0.0/16".into(),
             ..Advanced::default()
         };
         a.min_dwell_secs = 0;
@@ -595,6 +733,114 @@ mod tests {
             mask_link("https://example.com/rules.srs"),
             "https://example.com/rules.srs"
         );
+    }
+
+    #[test]
+    fn fakeip_special_and_private_ranges_are_refused() {
+        for ok in ["198.18.0.0/15", "198.18.0.0/16", "198.19.0.0/24", "192.0.2.0/24", "203.0.113.0/24"] {
+            check_fakeip_range(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in [
+            "127.0.0.0/8",
+            "0.0.0.0/8",
+            "224.0.0.0/8",
+            "239.1.0.0/16",
+            "240.0.0.0/8",
+            "255.255.255.0/24",
+            "169.254.0.0/16",
+            "10.0.0.0/8",
+            "10.5.0.0/16",
+            "172.16.0.0/12",
+            "172.20.0.0/16",
+            "192.168.0.0/16",
+            "192.168.5.0/24",
+            "100.64.0.0/10",
+            "100.100.0.0/16",
+            "8.8.0.0/16",
+        ] {
+            let e = check_fakeip_range(bad).expect_err(bad).to_string();
+            assert!(e.contains("fake-IP"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn fakeip_range_avoids_server_addresses() {
+        check_fakeip_servers("198.18.0.0/15", ["example.com", "203.0.113.9", "::1"]).unwrap();
+        let e = check_fakeip_servers("198.18.0.0/15", ["example.com", "198.19.4.4"]).unwrap_err();
+        assert!(e.to_string().contains("198.19.4.4"));
+        assert!(check_fakeip_servers("198.18.0.0/16", ["198.19.4.4"]).is_ok());
+    }
+
+    #[test]
+    fn links_mask_path_and_service_name_tokens() {
+        assert_eq!(
+            mask_link("vless://u@a.example:443?type=ws&path=%2Fsecret-tok&host=h.example&sni=x.example#Name"),
+            "vless://***@a.example:443?type=ws&path=***&host=***&sni=x.example#Name"
+        );
+        assert_eq!(
+            mask_link("vless://u@a.example:443?type=grpc&serviceName=tok123&mode=gun#gRPC"),
+            "vless://***@a.example:443?type=grpc&serviceName=***&mode=gun#gRPC"
+        );
+        assert_eq!(
+            mask_link("trojan://pw@a.example:443?type=ws&path=/tok&sni=x#T"),
+            "trojan://***@a.example:443?type=ws&path=***&sni=x#T"
+        );
+        assert_eq!(mask_link("vmess://eyJwYXRoIjoiL3RvayJ9"), "vmess://***");
+    }
+
+    fn cfg() -> Value {
+        json!({
+            "inbounds": [{"type": "tun", "auto_route": true}],
+            "outbounds": [
+                {"type": "vless", "tag": "proxy"},
+                {"type": "direct", "tag": "direct"},
+                {"type": "block", "tag": "block"}
+            ],
+            "route": {"final": "proxy", "rules": [
+                {"domain": ["ads.example"], "outbound": "block"},
+                {"domain": ["a.example"], "outbound": "proxy"}
+            ]}
+        })
+    }
+
+    fn weaken(patch: Value) -> Vec<String> {
+        let mut after = cfg();
+        merge_patch(&mut after, &patch);
+        patch_weakenings(&cfg(), &after)
+    }
+
+    #[test]
+    fn harmless_patches_have_no_warnings() {
+        assert!(weaken(json!({"limits": {"max_connections": 99}})).is_empty());
+        assert!(weaken(json!({"route": {"final": "proxy"}})).is_empty());
+        assert!(weaken(json!({"inbounds": [{"type": "tun", "auto_route": true}]})).is_empty());
+    }
+
+    #[test]
+    fn weakening_patches_are_named() {
+        let w = weaken(json!({"route": {"final": "direct"}}));
+        assert_eq!(w, ["Патч пустит трафик мимо сервера: route.final = direct"]);
+        let w = weaken(json!({"route": {"rules": []}}));
+        assert!(w.iter().any(|m| m.contains("блокировку") && m.contains("было 1, стало 0")), "{w:?}");
+        let w = weaken(json!({"route": {"rules": [{"outbound": "block"}, {"domain": ["a.example"], "outbound": "proxy"}]}}));
+        assert!(w.iter().any(|m| m.contains("лишено условий")), "{w:?}");
+        let w = weaken(json!({"route": {"rules": [
+            {"domain": ["ads.example"], "outbound": "block"},
+            {"domain": ["a.example"], "outbound": "direct"}
+        ]}}));
+        assert!(w.len() == 1 && w[0].contains("мимо сервера") && w[0].contains("direct"), "{w:?}");
+        let w = weaken(json!({"inbounds": [{"type": "tun", "auto_route": false}]}));
+        assert!(w.iter().any(|m| m.contains("auto_route")), "{w:?}");
+        let w = weaken(json!({"outbounds": [
+            {"type": "vless", "tag": "proxy", "detour": "direct"},
+            {"type": "direct", "tag": "direct"},
+            {"type": "block", "tag": "block"}
+        ]}));
+        assert!(w.iter().any(|m| m.contains("detour")), "{w:?}");
+        // An already weak config is not reported again.
+        let mut weak = cfg();
+        weak["route"]["final"] = json!("direct");
+        assert!(patch_weakenings(&weak, &weak).is_empty());
     }
 
     #[test]

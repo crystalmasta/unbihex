@@ -80,6 +80,17 @@ pub fn preview_config(
     state.client.preview_config(settings).map_err(err)
 }
 
+/// What the config patch of the form's values would weaken (see
+/// `Client::patch_warnings`); the UI confirms them before saving. Read-only.
+#[tauri::command]
+pub fn patch_warnings(
+    state: State<'_, AppState>,
+    settings: unbihex_client_core::model::Settings,
+) -> Result<Vec<String>, String> {
+    require(&state.client)?;
+    state.client.patch_warnings(&settings).map_err(err)
+}
+
 /// Journal records from `since` on.
 #[tauri::command]
 pub async fn journal_page(state: State<'_, AppState>, since: u64) -> Result<JournalPage, String> {

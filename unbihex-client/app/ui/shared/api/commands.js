@@ -8,7 +8,7 @@ export const connect = () => invoke("connect");
 export const disconnect = () => invoke("disconnect");
 
 // Settings
-export const saveSettings = (settings) => invoke("save_settings", { settings });
+export const saveSettings = (settings, confirmPatch = false) => invoke("save_settings", { settings, confirmPatch });
 export const defaultSettings = () => invoke("default_settings");
 export const setPingMethod = (method) => invoke("set_ping_method", { method });
 
@@ -60,6 +60,7 @@ export const getLogs = () => invoke("get_logs");
 export const clearLogs = () => invoke("clear_logs");
 // Developer mode: the connection journal and its reports.
 export const setDevMode = (on) => invoke("set_dev_mode", { on });
+export const patchWarnings = (settings) => invoke("patch_warnings", { settings });
 export const previewConfig = (settings) => invoke("preview_config", { settings });
 export const journalPage = (since) => invoke("journal_page", { since });
 export const journalClear = () => invoke("journal_clear");

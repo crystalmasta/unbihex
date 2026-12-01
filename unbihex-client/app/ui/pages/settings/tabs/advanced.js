@@ -18,7 +18,7 @@ function numberField(f) {
               <label><span class="lbl">${f.label}${info(`i-adv-${f.key}`)}</span>${input}</label>
               ${reset(f.key)}
             </div>
-            <p class="info" id="i-adv-${f.key}" hidden>${f.hint} Допустимо: ${f.text ? "IPv4-сеть /8–/24" : `${f.zero ? "0 или " : ""}${f.min}–${f.max}`}; по умолчанию ${f.def === 0 ? "0" : f.def}.</p>`;
+            <p class="info" id="i-adv-${f.key}" hidden>${f.hint} Допустимо: ${f.text ? "IPv4-сеть /8–/24 вне частных и служебных диапазонов" : `${f.zero ? "0 или " : ""}${f.min}–${f.max}`}; по умолчанию ${f.def === 0 ? "0" : f.def}.</p>`;
 }
 
 function group(g, n) {
@@ -67,6 +67,7 @@ export const advancedMarkup = `${ADV_GROUPS.map(group).join("\n")}
             <div class="warn"><span>Изменения могут ослабить защиту (Kill Switch, маршрутизацию): например, <code>route.final</code> со значением <code>direct</code> пустит трафик мимо сервера.</span></div>
             <textarea name="config_patch" rows="8" spellcheck="false" placeholder='{"limits": {"max_connections": 8192}}'></textarea>
             <p class="hint" id="patch-status"></p>
+            <p class="hint" id="patch-warnings" hidden style="color: var(--bad)"></p>
             <div class="form-actions">
               <button type="button" class="btn" id="patch-preview">Показать итоговый конфиг</button>
               <button type="button" class="btn" id="patch-hide" hidden>Скрыть</button>

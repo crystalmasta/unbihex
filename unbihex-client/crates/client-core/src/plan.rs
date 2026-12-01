@@ -863,7 +863,7 @@ mod tests {
             switch_ratio_percent: 50,
             tcp_idle_secs: 120,
             max_connections: 100,
-            fakeip_range: "100.64.0.0/10".into(),
+            fakeip_range: "198.18.0.0/16".into(),
             ..Default::default()
         };
         let s = Settings { dev_mode: true, advanced: advanced.clone(), ..group_settings() };
@@ -872,7 +872,7 @@ mod tests {
         assert_eq!((b.probe_interval_secs, b.probe_timeout_secs, b.min_dwell_secs, b.switch_ratio_percent), (20, 3, 5, 50));
         assert_eq!((cfg.limits.tcp_idle_secs, cfg.limits.max_connections), (120, 100));
         assert_eq!(cfg.limits.udp_idle_secs, 300, "the rest stays default");
-        assert_eq!(cfg.dns.fakeip_range.to_string(), "100.64.0.0/10");
+        assert_eq!(cfg.dns.fakeip_range.to_string(), "198.18.0.0/16");
         // The same values with the mode off change nothing.
         let off = Settings { dev_mode: false, ..s };
         let cfg = build_config(&g, &off, &Geo::default(), Target::DesktopProxy).unwrap();
