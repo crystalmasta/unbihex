@@ -44,7 +44,7 @@ background colour in `icons/android/values/ic_launcher_background.xml` with `#0B
   like the auto-select exclusions and templates, it survives subscription updates. With REALITY, fingerprints without ML-KEM (ios,
   android, edge, 360, qq) are refused by an Xray 26 server.
 - A choice of ping tests: through the proxy with GET or HEAD (the request goes through the engine itself to
-  `cp.cloudflare.com/generate_204`, so the whole chain is checked), TCP (a connection to the server port only) or ICMP.
+  the connectivity-check address, `https://www.gstatic.com/generate_204` by default, so the whole chain is checked), TCP (a connection to the server port only) or ICMP.
   TCP and ICMP also test servers whose protocol is not supported; in TUN mode the tests bypass the tunnel.
 - Desktop modes:
   - **System proxy** — no administrator rights; the engine listens on `127.0.0.1:10809` (HTTP) and `:10808` (SOCKS5 and
@@ -104,10 +104,10 @@ background colour in `icons/android/values/ic_launcher_background.xml` with `#0B
   checks show more than that twice in a row, auto-select moves to the group's fastest server below it, if that one is
   clearly faster; when all are over it, the current one stays. The template can also be switched on the home screen
   (the "Серверы автовыбора" list under the routing choice), at once, with a reconnect. New connections go through the first working one in order or through the one with the lowest delay. Servers
-  are checked with a request to `www.gstatic.com/generate_204` every minute and right after a failure; switching never
+  are checked with a request to the connectivity-check address every minute and right after a failure; switching never
   drops open connections, and the current server shows under the connect button.
 - Interface: the settings are split into tabs (General, Connection, DNS, Routing, Ads, Auto-select, Apps on Android
-  only, TLS, Subscriptions), descriptions open with an ⓘ button. A "Сохранить / Отменить" bar shows only while some tab
+  only, TLS, Subscriptions; with developer mode also "Расширенные"), descriptions open with an ⓘ button. A "Сохранить / Отменить" bar shows only while some tab
   has unsaved changes (PR #58, Finorion); a field with an error on another tab opens that tab. "Сбросить все
   настройки" in General restores the defaults (servers, subscriptions, auto-select exclusions and templates stay). A
   server row gives the name the full width, with protocol, transport and ping underneath; its actions (select, TLS
@@ -115,6 +115,16 @@ background colour in `icons/android/values/ic_launcher_background.xml` with `#0B
   click also opens. "О программе" opens the General tab, with a "Поддержать автора" (support the author) link.
 - Speed and traffic statistics, a log, a tray icon, auto-connect.
 - "Server not responding": 10 proxy connections within 30 s with no byte from the server and no success shows a banner on Home (with auto-select: none of the group answers), a tray and Android notification warning, at most once per 5 minutes; the client never switches the server by itself.
+- Connectivity check (the "Подключение" tab): the address requested through a server by the through-proxy ping and by
+  the auto-select checks. Ready choices: Google `https://www.gstatic.com/generate_204` (default), Cloudflare
+  `https://cp.cloudflare.com/generate_204` and `http://cp.cloudflare.com/generate_204` (no TLS, pure delay), Microsoft
+  `http://edge-http.microsoft.com/captiveportal/generate_204`, GrapheneOS
+  `https://connectivitycheck.grapheneos.network/generate_204`, Apple `http://captive.apple.com/hotspot-detect.html`
+  (answers 200, not 204), or your own (`http://` or `https://`, no login in the address). Any 2xx status counts as an
+  answer; a redirect or an error does not. A fallback address (optional) is tried when the main one does not answer: if
+  it answers, the server is alive; the time limits are the usual ones for each address. `http://` is fine here: the
+  probe goes through the proxy and carries no user data. The whitelist detector visits its own sites ("Автовыбор" tab)
+  and does not use this address.
 - Developer mode (for testers): seven taps on the version line at the bottom of "Общие" — "Режим разработчика
   включён"; it is turned off there too. "Журнал" gets an "Обычный / Соединения" switch: every TCP connection and UDP
   flow (time, application, domain or address, port, protocol, the rule that matched, the route — direct, server or
@@ -429,6 +439,30 @@ build from Xcode. CI runs the script with `--prebuilt-rust`: the "Build Rust Cod
 The app passes a ready engine JSON config to the extension; the extension starts the engine with
 `unbihex_start(config, utun_fd, NULL, NULL)`. The Network Extension memory limit is about 50 MB.
 
+## Developer mode: the "Расширенные" tab
+
+The tab is visible only in developer mode (seven taps on the version in "Общие"); its values apply while the mode is
+on, and with it off the defaults are in force (the saved values are kept). Every field has a range, an ⓘ hint and a
+"По умолчанию" button; "Сбросить «Расширенные»" returns the whole section (after a confirmation, in the form: then
+"Сохранить"). Saving goes the same way as the main settings: with the VPN on, what can change live does (auto-select,
+the detector, database updates, the patch), otherwise the connection restarts (limits, fake IP, tunnel, interface).
+
+- Engine limits: TCP and UDP idle time, the handshake timeout, the connection limit, the socket buffer (SPEC §5).
+- Tunnel: the fake IP range, the interface name, "all traffic into the tunnel", the interface and mark of the engine's
+  own connections; the MTU and DNS servers are shown here and changed on their own tabs.
+- Auto-select: the check interval and timeout, the time on a server (`MIN_DWELL`, 60 s) and the delay share to switch
+  (`SWITCH_RATIO`, 70 %), the balancer's `min_dwell_secs` and `switch_ratio_percent` (SPEC §11.16). The latency
+  threshold stays on the "Автовыбор" tab.
+- "Server does not answer": the window (30 s), the number of failures (10), the pause between notices (5 min).
+- Rule databases: how often to update (7 days); the database addresses are shown here and changed on "Маршрутизация".
+- Engine config overrides (JSON): an RFC 7396 patch (objects merge, `null` removes a key, arrays are replaced as a
+  whole) laid over the config the client builds before every start. The config and the result pass the engine's checks;
+  an error is shown and nothing is saved. "Показать итоговый конфиг" is read-only, with secrets masked (uuid,
+  passwords, `pbk`, `sid`, keys, logins). A patch can weaken protection (`route.final: "direct"` sends traffic around
+  the server) and does not apply outside developer mode. The client's own mechanisms outside the engine config are not
+  switched off by a patch: the routes around the server and the system DNS in TUN mode are set by the client, which
+  takes the server addresses to bypass from the final config. The client has no separate Kill Switch.
+
 ## Server chains
 
 Server B can be opened through server A: the connection to B runs inside the connection to A (engine SPEC §11.19).
@@ -501,6 +535,12 @@ What it holds (fields an older file lacks get their defaults):
     check (empty: the defaults). Next to it, `whitelist` holds whether the mode is on and what it replaced (given back
     on leaving unless you changed it yourself). Details: SPEC §13.4.
   - `max_chain`: the longest chain of servers: 1 (off), 2 (default) or 3;
+  - `probe_url`: the connectivity-check address (default `https://www.gstatic.com/generate_204`),
+    `probe_url_fallback`: the fallback (empty: none);
+  - `advanced`: the values of the "Расширенные" tab (`tcp_idle_secs`, `udp_idle_secs`, `handshake_timeout_secs`,
+    `max_connections`, `socket_buffer`, `fakeip_range`, `probe_interval_secs`, `probe_timeout_secs`, `min_dwell_secs`,
+    `switch_ratio_percent`, `health_window_secs`, `health_failures`, `health_notice_mins`, `geo_update_days`) and
+    `config_patch`, a JSON patch of the engine config; all of this applies only while developer mode is on;
   - `dev_mode`: developer mode; `report_dir`: the folder for connection reports (a path or an Android `content://`
     tree; empty: `reports` in the data folder); `report_keep`: how many reports to keep (10, 1–100).
 
