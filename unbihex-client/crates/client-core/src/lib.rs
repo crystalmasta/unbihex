@@ -9,6 +9,7 @@ pub mod client;
 pub mod controller;
 pub mod devlog;
 pub mod error;
+pub mod fakeip_store;
 pub mod health;
 pub mod geo;
 pub mod jsonsub;

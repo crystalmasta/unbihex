@@ -297,6 +297,7 @@ impl Controller {
                     ..Default::default()
                 };
                 let instance = Instance::start(config, hooks).await.map_err(explain_start)?;
+                crate::fakeip_store::restore_into(&self.data_dir, &instance);
                 let routes = match (&uplink, instance.tun_info()) {
                     (None, Some(tun)) => {
                         tracing::info!("TUN {} is up; routes and DNS are left as they are", tun.name);
@@ -425,6 +426,7 @@ impl Controller {
             bootstrap_dns: bootstrap_dns.to_vec(),
         };
         let instance = Instance::start(config, hooks).await.map_err(explain_start)?;
+        crate::fakeip_store::restore_into(&self.data_dir, &instance);
         self.set_ping_env(PingEnv {
             binding: None,
             protect,
@@ -526,6 +528,7 @@ impl Controller {
             self.journal.detach().await;
             self.health.end();
             if let Some(i) = r.instance {
+                crate::fakeip_store::save_from(&self.data_dir, &i);
                 i.shutdown().await;
             }
             self.set_ping_env(PingEnv::default());
