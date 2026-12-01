@@ -68,8 +68,15 @@ background colour in `icons/android/values/ic_launcher_background.xml` with `#0B
   "Only selected sites", "Only blocked sites" (by the geosite/geoip databases),
   plus your own "through VPN / direct / block" lists. Order: block → "through VPN" → "direct" → other private
   addresses (the LAN) direct → the chosen mode; so a subnet such as `192.168.50.0/24` or a name such as `nas.corp.lan` in
-  the "through VPN" list goes through the server, and such a name is resolved on its side even when it looks local. Rule databases: geosite.dat / geoip.dat (v2fly) and `.srs`
-  (sing-box), updated weekly.
+  the "through VPN" list goes through the server, and such a name is resolved on its side even when it looks local. Rule databases: per-category `.srs` (sing-box)
+  from runetfreedom/russia-v2ray-rules-dat (`raw.githubusercontent.com`, https): only the categories your lists and the
+  mode use are downloaded (`geosite:category-ru`, `geosite:ru-blocked`, `geoip:ru`, `geoip:ru-blocked` and your own),
+  roughly 0.01-0.5 MB each instead of the ~108 MB full databases; the engine's peak memory for the "Only blocked" preset is about 8 MB
+  instead of 40 MB. Updated weekly (conditional request by `ETag`) and by the "Update databases" button. A file is
+  checked by parsing it; an empty set or a drop of more than half the rules is refused and the previous version stays.
+  A category with no `.srs` (404) comes from the full `geosite.dat` / `geoip.dat` (the "Download full databases (.dat,
+  ~108 MB)" button); with neither, connecting fails with a clear error and the rule is never dropped silently. Old `.dat`
+  files are removed once every category in use has a `.srs`.
   QUIC (UDP/443) is blocked in TUN so that browsers fall back to TCP through the tunnel, which is faster.
 - Ad and tracker blocking (off by default): hosts-format lists — AdAway (CC BY 3.0), StevenBlack (MIT),
   Peter Lowe or your own over https:// — are downloaded from their authors and refreshed weekly.
