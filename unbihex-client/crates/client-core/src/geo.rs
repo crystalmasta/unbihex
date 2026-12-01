@@ -50,7 +50,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn prefix(self) -> &'static str {
+    pub(crate) fn prefix(self) -> &'static str {
         match self {
             Kind::Site => "geosite",
             Kind::Ip => "geoip",
@@ -410,7 +410,7 @@ fn resolve_sources(dir: &Path, st: &mut GeoStatus) {
     for (tag, f) in &mut st.files {
         let name = tag.split_once('-').map_or("", |(_, n)| n);
         let base = name.split('@').next().unwrap_or(name);
-        f.source = if srs_dir(dir).join(format!("{tag}.srs")).is_file() && !f.not_found {
+        f.source = if srs_dir(dir).join(format!("{tag}.srs")).is_file() {
             GeoSource::Srs
         } else if (tag.starts_with("geosite-") && dat_site && sites.iter().any(|s| s == base))
             || (tag.starts_with("geoip-") && dat_ip && ips.iter().any(|s| s == base))
@@ -451,15 +451,28 @@ pub async fn update(dir: &Path, settings: &Settings, prev: &GeoStatus) -> Result
         let mut e = prev.files.get(&tag).cloned().unwrap_or_default();
         let have = dest.is_file();
         let url = srs_url(base, *kind, name)?;
-        let etag = if have { e.etag.clone() } else { None };
+        let etag = if have {
+            e.rejected_etag.clone().or_else(|| e.etag.clone())
+        } else {
+            None
+        };
         match fetch_srs(&url, &part, etag.as_deref()).await {
             Ok(Fetched::NotModified) => {
                 e.updated_at = Some(now);
-                e.error = None;
+                // A refused version stays refused: its error is kept.
+                if e.rejected_etag.is_none() {
+                    e.error = None;
+                }
                 e.not_found = false;
             }
+            // A working file is not dropped over a 404 (a CDN may answer it wrongly).
+            Ok(Fetched::NotFound) if have => {
+                let msg = "сервер ответил 404: оставлена прежняя версия".to_string();
+                errors.push(format!("{tag}: {msg}"));
+                e.not_found = true;
+                e.error = Some(msg);
+            }
             Ok(Fetched::NotFound) => {
-                let _ = tokio::fs::remove_file(&dest).await;
                 e = GeoFile {
                     updated_at: Some(now),
                     not_found: true,
@@ -468,24 +481,33 @@ pub async fn update(dir: &Path, settings: &Settings, prev: &GeoStatus) -> Result
             }
             Ok(Fetched::Downloaded { etag }) => match check_srs(&part).await {
                 // A drop of more than half the rules looks like a broken release.
-                Ok(n) if have && e.rules > 0 && n * 2 < e.rules => {
+                Ok(n) if have && n * 2 < e.max_rules.max(e.rules) => {
                     let _ = tokio::fs::remove_file(&part).await;
                     let msg = format!(
                         "правил стало {n} вместо {}: оставлена прежняя версия",
-                        e.rules
+                        e.max_rules.max(e.rules)
                     );
                     errors.push(format!("{tag}: {msg}"));
+                    e.max_rules = e.max_rules.max(e.rules);
+                    e.rejected_etag = etag;
                     e.error = Some(msg);
                 }
-                Ok(n) => {
-                    tokio::fs::rename(&part, &dest).await?;
-                    e = GeoFile {
-                        updated_at: Some(now),
-                        etag,
-                        rules: n,
-                        ..GeoFile::default()
-                    };
-                }
+                Ok(n) => match tokio::fs::rename(&part, &dest).await {
+                    Ok(()) => {
+                        e = GeoFile {
+                            updated_at: Some(now),
+                            etag,
+                            rules: n,
+                            max_rules: e.max_rules.max(n),
+                            ..GeoFile::default()
+                        };
+                    }
+                    Err(err) => {
+                        let _ = tokio::fs::remove_file(&part).await;
+                        errors.push(format!("{tag}: {err}"));
+                        e.error = Some(err.to_string());
+                    }
+                },
                 Err(err) => {
                     let _ = tokio::fs::remove_file(&part).await;
                     errors.push(format!("{tag}: {err}"));
@@ -1010,6 +1032,69 @@ mod tests {
         );
         let rs = RuleSet::load(&cfg.route.rule_sets[0].path).unwrap();
         assert_eq!(rs.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stepwise_shrinking_is_refused_against_the_maximum_and_not_refetched() {
+        let (base, routes, log) = mock().await;
+        let dir = temp_dir();
+        let s = settings(&base, &["geosite:big"]);
+        put(&routes, Kind::Site, "big", test_support::srs(10), "\"1\"");
+        let st = update(&dir, &s, &GeoStatus::default()).await.unwrap();
+        put(&routes, Kind::Site, "big", test_support::srs(6), "\"2\"");
+        let st = update(&dir, &s, &st).await.unwrap();
+        assert_eq!(st.files["geosite-big"].rules, 6);
+        assert_eq!(st.files["geosite-big"].max_rules, 10);
+        // 60% of the previous version, but 30% of the maximum.
+        put(&routes, Kind::Site, "big", test_support::srs(3), "\"3\"");
+        let st = update(&dir, &s, &st).await.unwrap();
+        let f = &st.files["geosite-big"];
+        assert_eq!((f.rules, f.etag.as_deref()), (6, Some("\"2\"")));
+        assert_eq!(f.rejected_etag.as_deref(), Some("\"3\""));
+        assert!(st.last_error.is_some());
+        // The refused version is asked for with its ETag: "not modified".
+        let n = log.lock().unwrap().len();
+        let st = update(&dir, &s, &st).await.unwrap();
+        let l = log.lock().unwrap();
+        assert_eq!(l.len(), n + 1);
+        assert!(l[n].1, "conditional request");
+        drop(l);
+        let f = &st.files["geosite-big"];
+        assert_eq!(f.rules, 6);
+        assert!(f.error.is_some() && f.source == GeoSource::Srs);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_false_404_keeps_the_working_srs() {
+        let (base, routes, _) = mock().await;
+        let dir = temp_dir();
+        let s = settings(&base, &["geosite:a"]);
+        put(&routes, Kind::Site, "a", test_support::srs(2), "\"1\"");
+        let st = update(&dir, &s, &GeoStatus::default()).await.unwrap();
+        routes.lock().unwrap().clear();
+        let st = update(&dir, &s, &st).await.unwrap();
+        let f = &st.files["geosite-a"];
+        assert!(f.not_found && f.error.is_some());
+        assert_eq!((f.source, f.rules), (GeoSource::Srs, 2));
+        assert!(dir.join("geo/geosite-a.srs").exists());
+        assert!(Geo::from_status(&dir, &st).has_site("a"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_rename_does_not_stop_the_other_categories() {
+        let (base, routes, _) = mock().await;
+        let dir = temp_dir();
+        let s = settings(&base, &["geosite:a", "geosite:b"]);
+        put(&routes, Kind::Site, "a", test_support::srs(1), "\"a\"");
+        put(&routes, Kind::Site, "b", test_support::srs(1), "\"b\"");
+        // A directory in place of the file: the rename fails for `a` only.
+        std::fs::create_dir_all(dir.join("geo/geosite-a.srs/x")).unwrap();
+        let st = update(&dir, &s, &GeoStatus::default()).await.unwrap();
+        assert!(st.files["geosite-a"].error.is_some());
+        assert_eq!(st.files["geosite-b"].source, GeoSource::Srs);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -648,6 +648,12 @@ pub struct GeoFile {
     pub etag: Option<String>,
     /// Rules in the cached `.srs`.
     pub rules: u64,
+    /// The most rules any accepted version of it had: a later version with
+    /// fewer than half is refused, so a release cannot be eroded step by step.
+    /// Never reset (a real shrink keeps the old file; the `.dat` fallback stays).
+    pub max_rules: u64,
+    /// `ETag` of a refused version: asked for again, it is not downloaded twice.
+    pub rejected_etag: Option<String>,
     /// The server has no `.srs` for it (HTTP 404).
     pub not_found: bool,
     /// Where the rules come from now.

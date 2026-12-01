@@ -87,6 +87,9 @@ export function renderHome() {
   // The server does not answer (backend detector): said, never fixed by itself.
   const down = st.connected && !busy ? st.server_down : null;
   $("#server-down").hidden = !down;
+  const gw = st.geo_warnings || [];
+  $("#geo-warn").hidden = !gw.length;
+  if (gw.length) $("#geo-warn-text").textContent = "Правила пресета не применены: базы правил неполные (Настройки → Базы правил)";
   if (down) $("#server-down-text").textContent = serverDownText(down);
 
   if (busy) {

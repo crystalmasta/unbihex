@@ -57,6 +57,9 @@ pub struct Status {
     pub auto_server: Option<String>,
     /// The server (with auto-select, the whole group) does not answer; see [`crate::health`].
     pub server_down: Option<crate::health::ServerDown>,
+    /// The routing preset's categories are missing from the rule databases: its
+    /// rules are not applied (see [`crate::plan::preset_warnings`]).
+    pub geo_warnings: Vec<String>,
 }
 
 impl Status {
@@ -210,6 +213,13 @@ impl Controller {
         Some(crate::subscription::Tunnel::through(outbound, "direct".into()))
     }
 
+    /// The developer journal hears about the preset rules left out.
+    fn note_geo(&self, settings: &Settings, geo: &Geo) {
+        for w in crate::plan::preset_warnings(settings, geo) {
+            self.journal.note("routing", &w);
+        }
+    }
+
     /// Current state and traffic counters.
     pub async fn status(&self) -> Status {
         let guard = self.running.lock().await;
@@ -233,6 +243,7 @@ impl Controller {
             direct_down: dd,
             auto_server,
             server_down: self.health.current(),
+            geo_warnings: Vec::new(),
         }
     }
 
@@ -270,6 +281,7 @@ impl Controller {
                     ));
                 }
                 let mut config = build_config(servers, settings, geo, Target::DesktopTun)?;
+                self.note_geo(settings, geo);
                 // A clean tunnel: the TUN comes up, routes and DNS stay the admin's.
                 let uplink = if settings.tun_routes {
                     Some(platform::detect_default()?)
@@ -330,6 +342,7 @@ impl Controller {
             }
             ProxyMode::SystemProxy | ProxyMode::ProxyOnly => {
                 let config = build_config(servers, settings, geo, Target::DesktopProxy)?;
+                self.note_geo(settings, geo);
                 let instance = Instance::start(config, PlatformHooks::default())
                     .await
                     .map_err(explain_start)?;
@@ -416,6 +429,7 @@ impl Controller {
         }
         let server = first(servers)?;
         let config = build_config(servers, settings, geo, Target::Mobile)?;
+        self.note_geo(settings, geo);
         let hooks = PlatformHooks {
             tun_fd: Some(tun_fd),
             protect: protect.clone(),
@@ -482,6 +496,7 @@ impl Controller {
             return Err(ClientError::State("ядро работает в расширении: нужно переподключение".into()));
         };
         let config = build_config(servers, settings, geo, target)?;
+        self.note_geo(settings, geo);
         instance.reload(config).await?;
         running.info.server_id = server.id;
         running.info.server_name = server.name.clone();

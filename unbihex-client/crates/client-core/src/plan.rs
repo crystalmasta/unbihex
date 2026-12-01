@@ -242,6 +242,21 @@ fn private_names(settings: &Settings) -> Vec<&str> {
         .collect()
 }
 
+/// The preset's categories that are missing: its rules are skipped (more goes
+/// through the VPN, or less of the blocked is reached), the connection is kept.
+pub fn preset_warnings(settings: &Settings, geo: &Geo) -> Vec<String> {
+    let wanted: &[(Kind, &str)] = match settings.routing {
+        RoutingMode::BypassRu => &[(Kind::Site, "category-ru"), (Kind::Ip, "ru")],
+        RoutingMode::BlockedOnly => &[(Kind::Site, "ru-blocked"), (Kind::Ip, "ru-blocked")],
+        RoutingMode::Global | RoutingMode::OnlyListed => &[],
+    };
+    wanted
+        .iter()
+        .filter(|(k, n)| !geo.has(*k, n))
+        .map(|(k, n)| format!("правила пресета не применены: категория {}:{n} недоступна", k.prefix()))
+        .collect()
+}
+
 fn routing_rules(
     settings: &Settings,
     geo: &Geo,
@@ -570,6 +585,20 @@ pub fn build_config(servers: &[Server], settings: &Settings, geo: &Geo, target: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_preset_categories_warn_but_do_not_block() {
+        let mut s = Settings { routing: RoutingMode::BypassRu, ..Settings::default() };
+        let geo = Geo::default();
+        assert_eq!(preset_warnings(&s, &geo).len(), 2);
+        assert!(build_config(&[server()], &s, &geo, Target::DesktopProxy).is_ok());
+        s.routing = RoutingMode::Global;
+        assert!(preset_warnings(&s, &geo).is_empty());
+        // Both categories of the blocked-only preset missing stays an error.
+        s.routing = RoutingMode::BlockedOnly;
+        assert_eq!(preset_warnings(&s, &geo).len(), 2);
+        assert!(build_config(&[server()], &s, &geo, Target::DesktopProxy).is_err());
+    }
+
     use super::*;
     use crate::links::parse_server;
     use crate::model::FragmentPreset;

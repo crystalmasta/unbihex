@@ -28,6 +28,7 @@ export function renderGeo() {
     el.textContent = "Не скачаны. Без них работают встроенные списки; режим «Только заблокированные» требует баз.";
   }
   if (g.last_error) el.textContent += ` · ошибка: ${g.last_error}`;
+  for (const w of (store.S.status && store.S.status.geo_warnings) || []) el.textContent += ` · ${w}`;
   if (list) {
     list.replaceChildren(...tags.map((t) => {
       const li = document.createElement("li");

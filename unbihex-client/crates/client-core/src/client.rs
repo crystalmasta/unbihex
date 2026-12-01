@@ -517,6 +517,15 @@ impl Client {
                 )));
             }
         }
+        s.geo_srs_url = s.geo_srs_url.trim().to_string();
+        if !s.geo_srs_url.is_empty() {
+            let ok = url::Url::parse(&s.geo_srs_url).is_ok_and(|u| crate::subscription::is_safe_url(&u));
+            if !ok {
+                return Err(ClientError::Input(
+                    "адрес баз правил: нужен https:// (http:// — только для локальных адресов)".into(),
+                ));
+            }
+        }
         self.mutate(|d| {
             if s.hwid.trim().is_empty() {
                 s.hwid = d.settings.hwid.clone();
@@ -1145,7 +1154,14 @@ impl Client {
 
     /// Connection state.
     pub async fn status(&self) -> Status {
-        self.controller.status().await
+        let mut st = self.controller.status().await;
+        st.geo_warnings = self.geo_warnings();
+        st
+    }
+
+    /// Missing categories of the routing preset ([`crate::plan::preset_warnings`]).
+    pub fn geo_warnings(&self) -> Vec<String> {
+        crate::plan::preset_warnings(&self.settings(), &self.geo())
     }
 
     /// Who hears about the server going down or answering again
@@ -1767,6 +1783,20 @@ mod tests {
         let plain = state("subscription").replace(r#""auto_marked":true"#, r#""auto_marked":false"#);
         std::fs::write(dir.join(STATE_FILE), plain).unwrap();
         assert!(Client::open(&dir).unwrap().snapshot().auto_templates.is_empty());
+    }
+
+    #[test]
+    fn rule_database_url_must_be_safe() {
+        let dir = tmp();
+        let c = Client::open(&dir).unwrap();
+        let base = c.settings();
+        for bad in ["http://example.com/x", "ftp://h/x", "not a url", "file:///x"] {
+            let r = c.set_settings(Settings { geo_srs_url: bad.into(), ..base.clone() });
+            assert!(matches!(r, Err(ClientError::Input(_))), "{bad}");
+        }
+        for ok in ["https://example.com/x", "http://127.0.0.1:8080/x", ""] {
+            c.set_settings(Settings { geo_srs_url: ok.into(), ..base.clone() }).unwrap();
+        }
     }
 
     #[test]

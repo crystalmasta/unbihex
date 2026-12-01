@@ -77,6 +77,8 @@ background colour in `icons/android/values/ic_launcher_background.xml` with `#0B
   A category with no `.srs` (404) comes from the full `geosite.dat` / `geoip.dat` (the "Download full databases (.dat,
   ~108 MB)" button); with neither, connecting fails with a clear error and the rule is never dropped silently. Old `.dat`
   files are removed once every category in use has a `.srs`.
+  The drop is measured against the historical maximum of rules (never reset); a working `.srs` is not deleted over a 404.
+  A missing preset category ("Bypass RU", "Blocked only") does not block connecting: a warning is shown on the home page and in settings.
   QUIC (UDP/443) is blocked in TUN so that browsers fall back to TCP through the tunnel, which is faster.
 - Ad and tracker blocking (off by default): hosts-format lists — AdAway (CC BY 3.0), StevenBlack (MIT),
   Peter Lowe or your own over https:// — are downloaded from their authors and refreshed weekly.
