@@ -46,6 +46,8 @@ pub struct TrustReport {
 const PING_PARALLEL: usize = 12;
 /// Longest auto-select template name, in characters.
 const MAX_TEMPLATE_NAME: usize = 60;
+/// The whole batch of `ping_chain_candidates` (100+ servers, 8 at once, 8 s each).
+const CANDIDATES_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// Result of [`Client::add_input`].
 #[derive(Clone, Debug, Default, Serialize)]
@@ -842,6 +844,19 @@ impl Client {
         prefix: Vec<Uuid>,
         candidates: Vec<Uuid>,
     ) -> Result<Vec<(Uuid, PingResult)>> {
+        self.ping_chain_candidates_within(prefix, candidates, CANDIDATES_DEADLINE).await
+    }
+
+    /// [`Self::ping_chain_candidates`] with a limit for the whole batch: what is not
+    /// measured by `deadline` is stopped and reads as a timeout, so a pool of hundreds
+    /// of servers never takes minutes.
+    #[doc(hidden)]
+    pub async fn ping_chain_candidates_within(
+        &self,
+        prefix: Vec<Uuid>,
+        candidates: Vec<Uuid>,
+        deadline: std::time::Duration,
+    ) -> Result<Vec<(Uuid, PingResult)>> {
         // The prefix itself must be a valid chain with room for one more server.
         if !prefix.is_empty() {
             self.chain_ping_target(&prefix)?;
@@ -853,7 +868,9 @@ impl Client {
         let method = self.settings().ping_method;
         let sem = Arc::new(tokio::sync::Semaphore::new(trust::PROBE_PARALLEL));
         let mut set = tokio::task::JoinSet::new();
-        for (i, cand) in candidates.into_iter().enumerate().filter(|(_, c)| !prefix.contains(c)) {
+        let all: Vec<(usize, Uuid)> =
+            candidates.into_iter().enumerate().filter(|(_, c)| !prefix.contains(c)).collect();
+        for &(i, cand) in &all {
             let mut hops = prefix.clone();
             hops.push(cand);
             let target = self.chain_ping_target(&hops);
@@ -871,10 +888,20 @@ impl Client {
             });
         }
         let mut out = Vec::new();
-        while let Some(r) = set.join_next().await {
-            if let Ok(r) = r {
-                out.push(r);
+        let _ = tokio::time::timeout(deadline, async {
+            while let Some(r) = set.join_next().await {
+                if let Ok(r) = r {
+                    out.push(r);
+                }
             }
+        })
+        .await;
+        // Unfinished tasks are dropped here; they get a timeout result below.
+        set.abort_all();
+        let mut done: Vec<usize> = out.iter().map(|(i, _, _)| *i).collect();
+        done.sort_unstable();
+        for (i, cand) in all.into_iter().filter(|(i, _)| done.binary_search(i).is_err()) {
+            out.push((i, cand, PingResult { id: cand, ms: None, error: Some("таймаут".into()) }));
         }
         out.sort_by_key(|(i, _, _)| *i);
         Ok(out.into_iter().map(|(_, id, r)| (id, r)).collect())

@@ -646,3 +646,13 @@ async fn ping_chain_candidates_go_through_the_prefix_only() {
     assert!(c.ping_chain_candidates(ids.clone(), vec![ids[0]]).await.is_err());
     assert!(c.ping_chain_candidates(vec![ids[0], ids[0]], vec![ids[1]]).await.is_err());
 }
+
+#[tokio::test]
+async fn ping_chain_candidates_stops_at_the_batch_deadline() {
+    let (c, ids) = local_client(&[1, 1, 1]).await;
+    c.set_settings(Settings { ping_method: PingMethod::Tcp, ..c.settings() }).unwrap();
+    // Nothing is measured in time: every candidate is still answered, in order.
+    let r = c.ping_chain_candidates_within(vec![], ids.clone(), std::time::Duration::ZERO).await.unwrap();
+    assert_eq!(r.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
+    assert!(r.iter().all(|(_, p)| p.ms.is_none() && p.error.as_deref() == Some("таймаут")));
+}
