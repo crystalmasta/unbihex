@@ -9,6 +9,7 @@ import { viaDialogMarkup } from "./markup.js";
 
 export { viaCandidates };
 export { makeChain, removeChain } from "./chain-actions.js";
+export { NOT_ENOUGH, TOP, autoCandidates, planAuto, poolIds, stepOptions, topPick } from "./chain-auto.js";
 export { chainList, chainOptions, checkChain, optionLabel, pingView, stepHops } from "./chains.js";
 
 let viaServer = null;

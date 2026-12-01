@@ -6,12 +6,14 @@ import { store } from "../../shared/model/index.js";
 import { toast } from "../../shared/ui/index.js";
 import { toggleConnect } from "../../features/connect/index.js";
 import { selectServer } from "../../features/select-server/index.js";
-import { chainList, chainOptions, checkChain, makeChain, optionLabel, pingView, removeChain, stepHops } from "../../features/server-via/index.js";
+import { templates } from "../../entities/template/index.js";
+import { chainList, checkChain, makeChain, optionLabel, pingView, planAuto, poolIds, removeChain, stepHops, stepOptions } from "../../features/server-via/index.js";
 import { chainsMarkup } from "./markup.js";
 
 let optSig = null;
 let listSig = null;
 let chains = [];
+let searchTimer = 0;
 
 const KEYS = ["first", "mid", "last"];
 const SEL = ["#chain-first", "#chain-mid", "#chain-last"];
@@ -33,13 +35,34 @@ function labelOptions(i) {
   for (const o of $(SEL[i]).options) if (o.value) o.textContent = optionLabel(o.dataset.name, res && res[o.value]);
 }
 
-function fillSelect(i, list, head) {
+// Options of step `i` for the pool, the search and the order; the chosen server (or `want`)
+// stays selected even when the filter hides it.
+function fillSelect(i, want) {
   const el = $(SEL[i]);
-  const old = el.value;
-  el.innerHTML = (head ? `<option value="">${head}</option>` : '<option value="">— выберите сервер —</option>') +
+  const keep = want === undefined ? el.value : want;
+  const list = stepOptions(store.S.data.servers, {
+    pool: poolIds(templates(), $("#chain-pool").value),
+    query: $("#chain-search").value,
+    sortPing: $("#chain-sort").checked,
+    res: cands[i],
+    keep,
+  });
+  const head = i === 1 ? "— без промежуточного —" : "— выберите сервер —";
+  el.innerHTML = `<option value="">${head}</option>` +
     list.map((s) => `<option value="${s.id}" data-name="${esc(s.name)}">${esc(s.name)}</option>`).join("");
-  el.value = list.some((s) => s.id === old) ? old : "";
+  el.value = list.some((s) => s.id === keep) ? keep : "";
   labelOptions(i);
+}
+
+const fillAll = (want = {}) => KEYS.forEach((k, i) => fillSelect(i, want[k]));
+
+// The pool select: "all servers" and the auto-select templates; the choice is kept.
+function fillPool() {
+  const el = $("#chain-pool");
+  const old = el.value;
+  el.innerHTML = '<option value="">Все серверы</option>' +
+    templates().map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  el.value = templates().some((t) => t.id === old) ? old : "";
 }
 
 function drawPreview() {
@@ -65,13 +88,12 @@ export function renderChains() {
   // Not while another screen is open: it is drawn when the screen is opened.
   if (!$("#view-chains").classList.contains("active")) return;
   const servers = store.S.data.servers;
-  const opts = chainOptions([...servers]);
-  const oSig = opts.map((s) => s.id + s.name).join("|");
+  const oSig = servers.map((s) => s.id + s.name + (s.unsupported ? "!" : "")).join("|") + "#" +
+    templates().map((t) => `${t.id}${t.name}${t.servers.join()}`).join("|");
   if (oSig !== optSig) {
     optSig = oSig;
-    fillSelect(0, opts);
-    fillSelect(1, opts, "— без промежуточного —");
-    fillSelect(2, opts);
+    fillPool();
+    fillAll();
     drawPreview();
   }
   const cur = store.S.status.connected && store.S.status.info ? store.S.status.info.server_id : "";
@@ -113,7 +135,8 @@ function stepChanged(i) {
   for (let k = i + 1; k < 3; k++) {
     seqCand[k]++;
     cands[k] = null;
-    labelOptions(k);
+    if ($("#chain-sort").checked) fillSelect(k);
+    else labelOptions(k);
     setCandBtn(k, false);
   }
   for (let k = i; k < 3; k++) measureStep(k);
@@ -125,9 +148,9 @@ function setCandBtn(i, busy) {
   b.textContent = busy ? "…" : "Пинг вариантов";
 }
 
-async function measureCandidates(i) {
+async function measureCandidates(i, quiet = false) {
   const prefix = stepHops(i, sel());
-  if (!prefix) return toast("Сначала выберите предыдущий сервер", "error");
+  if (!prefix) return quiet ? undefined : toast("Сначала выберите предыдущий сервер", "error");
   const n = ++seqCand[i];
   const ids = [...$(SEL[i]).options].map((o) => o.value).filter(Boolean);
   setCandBtn(i, true);
@@ -141,7 +164,57 @@ async function measureCandidates(i) {
   setCandBtn(i, false);
   if (res) {
     cands[i] = res;
-    labelOptions(i);
+    // Sorted by delay: the options are drawn again, the choice stays.
+    if ($("#chain-sort").checked) fillSelect(i);
+    else labelOptions(i);
+  }
+}
+
+// Delays of the variants of every step at once; a step whose previous one is not chosen is skipped.
+async function pingAll() {
+  const skipped = KEYS.map((_, i) => i).filter((i) => i > 0 && !stepHops(i, sel()));
+  if (skipped.length) toast(`Шаг ${skipped.map((i) => i + 1).join(", ")} пропущен: сначала выберите предыдущий сервер`, "error");
+  await Promise.all([0, 1, 2].filter((i) => !skipped.includes(i)).map((i) => measureCandidates(i, true)));
+}
+
+// Auto pick: only fills the form; the chain is made by "Create".
+let autoRun = 0;
+function autoUi(busy, text = "") {
+  $("#chain-auto").disabled = busy;
+  $("#chain-auto-cancel").hidden = !busy;
+  $("#chain-auto-status").textContent = text;
+}
+
+async function autoPick() {
+  const length = store.S.data.settings.max_chain || 2;
+  if (length < 2) return toast("Цепочки выключены: в настройках разрешите длину 2 или 3", "error");
+  const n = ++autoRun;
+  autoUi(true, "Подготовка…");
+  try {
+    const r = await planAuto({
+      servers: store.S.data.servers,
+      pool: poolIds(templates(), $("#chain-pool").value),
+      length: Math.min(length, 3),
+      ping: pingChainCandidates,
+      rng: Math.random,
+      stale: () => n !== autoRun,
+      onStep: (k, of, count) => autoUi(true, `Шаг ${k} из ${of}: проверяю ${count} серверов…`),
+    });
+    if (!r) return;
+    for (let k = 0; k < 3; k++) {
+      seqCand[k]++;
+      cands[k] = null;
+      setCandBtn(k, false);
+    }
+    fillAll(r);
+    drawPreview();
+    stepChanged(0);
+    autoUi(false, "Подобрано: проверьте и нажмите «Создать»");
+  } catch (e) {
+    if (n === autoRun) {
+      autoUi(false, "");
+      toast(e instanceof Error ? e.message : String(e), "error");
+    }
   }
 }
 
@@ -160,6 +233,19 @@ export function initChains() {
     });
     $(`#chain-ping-${i}`).addEventListener("click", () => measureStep(i));
     $(`#chain-cand-${i}`).addEventListener("click", () => measureCandidates(i));
+  });
+  // Pool, search and order only redraw the lists; the chosen servers stay.
+  $("#chain-pool").addEventListener("change", () => fillAll());
+  $("#chain-sort").addEventListener("change", () => fillAll());
+  $("#chain-search").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => fillAll(), 150);
+  });
+  $("#chain-ping-all").addEventListener("click", pingAll);
+  $("#chain-auto").addEventListener("click", autoPick);
+  $("#chain-auto-cancel").addEventListener("click", () => {
+    autoRun++;
+    autoUi(false, "Подбор отменён");
   });
   $("#chain-create").addEventListener("click", async () => {
     const s = sel();

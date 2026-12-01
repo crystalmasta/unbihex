@@ -469,6 +469,7 @@ Server B can be opened through server A: the connection to B runs inside the con
 Your provider sees only A, and B sees A's address instead of yours. The server's "⋯" menu gets a "Through server"
 field (UI stage C2); in `client-core` this is `Client::set_server_via(id, Option<Uuid>)`. The "Chains" screen (after "Servers") shows
 a "Create chain" form (three dropdowns: first, middle and last server; `max_chain` is raised automatically) with the delay of each chosen step and a "Ping options" button (through the servers already chosen, commands `ping_chain` and `ping_chain_candidates`, `via` is not changed), and the list of your chains with "Connect" and "Delete" buttons.
+The form has a server pool ("All servers" or an auto-select template), a name search, a "Sort by ping" switch (off by default; the options follow the last "Ping options" of the step, unmeasured last), a "Ping all steps" button and "Pick automatically": it measures the pool directly and picks a random one of the 5 fastest working servers per step, each next step through the ones already picked (length from `max_chain`). It only fills the form; the chain is made by "Create" alone. A batch of ping_chain_candidates is limited to 25 s in total.
 
 - Length: `settings.max_chain` is 1 (chains off), 2 (default: A → B) or 3 (A2 → A → B). The engine itself is always
   limited to three servers.
