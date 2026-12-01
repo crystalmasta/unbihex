@@ -376,6 +376,8 @@ as Xray 26 writes it; `obfs` wins; `salamander` with `packetSize` and other mask
 
 - `route.geosite` / `route.geoip` are `geosite.dat` / `geoip.dat` files (v2fly/Xray protobuf). They are streamed:
   only the categories the rules mention are decoded. `geosite: ["google@cn"]` is a category with an attribute.
+  Unneeded categories are skipped by seeking past them without reading their bodies into memory (only `country_code`
+  is read), so peak memory is the size of the largest requested category, not of the largest entry in the file.
   Domains are stored in a succinct trie (LOUDS, as in sing-box `.srs`), addresses in sorted merged ranges with binary
   search.
 - `route.rule_sets: [{ "tag", "path" }]` are sing-box binary rule-sets (`.srs`, versions 1–4): domains (trie),
