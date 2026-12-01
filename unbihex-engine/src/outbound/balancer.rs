@@ -29,13 +29,8 @@ use crate::session::{Network, Session};
 /// on to the next member (the last one gets the dispatcher's whole timeout).
 const MEMBER_TIMEOUT: Duration = Duration::from_secs(4);
 /// `leastPing` keeps the current member unless another is faster by at least
-/// this much (and by [`SWITCH_RATIO`]), so close delays do not make it flap.
+/// this much (and by `switch_ratio_percent`), so close delays do not make it flap.
 const TOLERANCE: Duration = Duration::from_millis(50);
-/// A healthy current member of `leastPing` stays at least this long.
-const MIN_DWELL: Duration = Duration::from_secs(60);
-/// A new member must have at most this share (percent) of the current member's
-/// smoothed delay to take its place.
-const SWITCH_RATIO: u32 = 70;
 /// Checks after a failure are at least this far apart.
 const MIN_RECHECK: Duration = Duration::from_secs(5);
 /// Checks in a row over the latency threshold before a member counts as slow.
@@ -101,13 +96,31 @@ fn switch_margin(threshold: Duration) -> Duration {
     (threshold / 5).max(TOLERANCE)
 }
 
-/// The probe request.
-struct Probe {
+/// One probe address, ready to request.
+struct ProbeTarget {
     target: TargetAddr,
     tls: Option<TlsClient>,
     request: Vec<u8>,
+}
+
+/// The probe: the main address, the one tried when it fails, and timing.
+struct Probe {
+    primary: ProbeTarget,
+    fallback: Option<ProbeTarget>,
     interval: Duration,
     timeout: Duration,
+}
+
+/// Whether a probe answer counts as alive: any 2xx (204, or Apple's 200).
+fn probe_status_ok(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
+/// Hysteresis settings (`min_dwell_secs`, `switch_ratio_percent`).
+#[derive(Clone, Copy)]
+struct Tuning {
+    min_dwell: Duration,
+    switch_ratio: u32,
 }
 
 struct Inner {
@@ -116,6 +129,8 @@ struct Inner {
     strategy: BalancerStrategy,
     /// See [`BalancerConfig::latency_threshold_ms`].
     threshold: Option<Duration>,
+    /// Hysteresis of `leastPing`.
+    tuning: Tuning,
     health: Mutex<Vec<Health>>,
     /// The member the last connection went to.
     current: AtomicUsize,
@@ -127,23 +142,13 @@ struct Inner {
     recheck: Arc<Notify>,
 }
 
-/// The balancer outbound.
-pub struct BalancerOutbound {
-    inner: Arc<Inner>,
-}
-
-impl BalancerOutbound {
-    /// A balancer over `members` (in the order of `cfg.outbounds`). Starts the
-    /// checker, which stops when the balancer is dropped (hot reload).
-    pub fn new(cfg: &BalancerConfig, members: Vec<Arc<dyn Outbound>>) -> Result<BalancerOutbound> {
-        if members.is_empty() {
-            return Err(Error::config(format!("balancer {}: no outbounds", cfg.tag)));
-        }
-        let url = url::Url::parse(&cfg.probe_url)
-            .map_err(|e| Error::config(format!("balancer {}: probe_url: {e}", cfg.tag)))?;
+impl ProbeTarget {
+    fn new(tag: &str, url: &str) -> Result<ProbeTarget> {
+        let url = url::Url::parse(url)
+            .map_err(|e| Error::config(format!("balancer {tag}: probe_url: {e}")))?;
         let host = url
             .host_str()
-            .ok_or_else(|| Error::config(format!("balancer {}: probe_url has no host", cfg.tag)))?;
+            .ok_or_else(|| Error::config(format!("balancer {tag}: probe_url has no host")))?;
         let host = host
             .trim_start_matches('[')
             .trim_end_matches(']')
@@ -164,8 +169,7 @@ impl BalancerOutbound {
             "http" => None,
             s => {
                 return Err(Error::config(format!(
-                    "balancer {}: probe_url must be http:// or https://, not {s}://",
-                    cfg.tag
+                    "balancer {tag}: probe_url must be http:// or https://, not {s}://"
                 )));
             }
         };
@@ -182,13 +186,36 @@ impl BalancerOutbound {
             "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: unbihex\r\nAccept: */*\r\nConnection: close\r\n\r\n"
         )
         .into_bytes();
-        let probe = Probe {
+        Ok(ProbeTarget {
             target: TargetAddr {
                 addr: Address::parse_host(&host)?,
                 port,
             },
             tls,
             request,
+        })
+    }
+}
+
+/// The balancer outbound.
+pub struct BalancerOutbound {
+    inner: Arc<Inner>,
+}
+
+impl BalancerOutbound {
+    /// A balancer over `members` (in the order of `cfg.outbounds`). Starts the
+    /// checker, which stops when the balancer is dropped (hot reload).
+    pub fn new(cfg: &BalancerConfig, members: Vec<Arc<dyn Outbound>>) -> Result<BalancerOutbound> {
+        if members.is_empty() {
+            return Err(Error::config(format!("balancer {}: no outbounds", cfg.tag)));
+        }
+        let probe = Probe {
+            primary: ProbeTarget::new(&cfg.tag, &cfg.probe_url)?,
+            fallback: cfg
+                .probe_url_fallback
+                .as_deref()
+                .map(|u| ProbeTarget::new(&cfg.tag, u))
+                .transpose()?,
             interval: Duration::from_secs(cfg.probe_interval_secs.max(1)),
             timeout: Duration::from_secs(cfg.probe_timeout_secs.max(1)),
         };
@@ -199,6 +226,10 @@ impl BalancerOutbound {
             strategy: cfg.strategy,
             threshold: (cfg.latency_threshold_ms > 0)
                 .then(|| Duration::from_millis(cfg.latency_threshold_ms.into())),
+            tuning: Tuning {
+                min_dwell: Duration::from_secs(cfg.min_dwell_secs),
+                switch_ratio: cfg.switch_ratio_percent.clamp(1, 100),
+            },
             current: AtomicUsize::new(0),
             since: Mutex::new(None),
             probe,
@@ -234,6 +265,7 @@ fn order(
     current: usize,
     threshold: Option<Duration>,
     dwell_over: bool,
+    switch_ratio: u32,
 ) -> Vec<usize> {
     let down = |i: usize| health[i].alive == Some(false);
     let mut up: Vec<usize> = (0..health.len()).filter(|&i| !down(i)).collect();
@@ -251,7 +283,7 @@ fn order(
             && !down(current)
             && let (Some(b), Some(c)) = (health[best].smooth, cur.smooth)
             && !(threshold.is_some() && cur.over >= SLOW_CHECKS)
-            && (!dwell_over || !clearly_faster(b, c))
+            && (!dwell_over || !clearly_faster(b, c, switch_ratio))
         {
             to_front(&mut up, current);
         }
@@ -263,9 +295,9 @@ fn order(
     up
 }
 
-/// Whether delay `b` beats `c` by [`SWITCH_RATIO`] and by [`TOLERANCE`].
-fn clearly_faster(b: Duration, c: Duration) -> bool {
-    b * 100 <= c * SWITCH_RATIO && b + TOLERANCE <= c
+/// Whether delay `b` beats `c` by `ratio` percent and by [`TOLERANCE`].
+fn clearly_faster(b: Duration, c: Duration, ratio: u32) -> bool {
+    b * 100 <= c * ratio && b + TOLERANCE <= c
 }
 
 /// The latency threshold over the strategy's choice `first`: a member over it
@@ -313,7 +345,10 @@ impl Inner {
             self.strategy,
             self.current.load(Ordering::Relaxed),
             self.threshold,
-            self.since.lock().is_none_or(|t| t.elapsed() >= MIN_DWELL),
+            self.since
+                .lock()
+                .is_none_or(|t| t.elapsed() >= self.tuning.min_dwell),
+            self.tuning.switch_ratio,
         )
     }
 
@@ -389,9 +424,20 @@ impl Inner {
     }
 
     /// One request to the probe URL through `member`; the delay is the time to
-    /// the status line.
+    /// the status line. When the main address fails and a fallback is set, the
+    /// fallback decides (each attempt has its own time limit).
     async fn check(&self, member: &dyn Outbound) -> Result<Duration> {
         let p = &self.probe;
+        match self.check_one(member, &p.primary).await {
+            Err(e) => match &p.fallback {
+                Some(f) => self.check_one(member, f).await.map_err(|_| e),
+                None => Err(e),
+            },
+            ok => ok,
+        }
+    }
+
+    async fn check_one(&self, member: &dyn Outbound, p: &ProbeTarget) -> Result<Duration> {
         let start = Instant::now();
         let sess = Session {
             network: Network::Tcp,
@@ -422,12 +468,12 @@ impl Inner {
                 .and_then(|l| l.split(' ').nth(1))
                 .and_then(|c| c.parse::<u16>().ok())
                 .ok_or_else(|| Error::protocol("probe: bad HTTP status line"))?;
-            if !(200..400).contains(&status) {
+            if !probe_status_ok(status) {
                 return Err(Error::protocol(format!("probe: HTTP {status}")));
             }
             Ok(start.elapsed())
         };
-        tokio::time::timeout(p.timeout, run)
+        tokio::time::timeout(self.probe.timeout, run)
             .await
             .unwrap_or(Err(Error::Timeout))
     }
@@ -606,6 +652,9 @@ mod tests {
             outbounds: Vec::new(),
             strategy,
             probe_url: "http://probe.test/generate_204".into(),
+            probe_url_fallback: None,
+            min_dwell_secs: 60,
+            switch_ratio_percent: 70,
             probe_interval_secs: 3600,
             probe_timeout_secs: 2,
             latency_threshold_ms: 0,
@@ -634,12 +683,12 @@ mod tests {
         let fb = BalancerStrategy::Fallback;
         // One check over 500 ms: no move yet (a single slow answer is noise).
         let h = measured(&[Some(800), Some(100)], 1, 500);
-        assert_eq!(order(&h, fb, 0, Some(MS(500)), true)[0], 0);
+        assert_eq!(order(&h, fb, 0, Some(MS(500)), true, 70)[0], 0);
         // Two in a row: the member below the threshold takes over.
         let h = measured(&[Some(800), Some(100)], 2, 500);
-        assert_eq!(order(&h, fb, 0, Some(MS(500)), true)[0], 1);
+        assert_eq!(order(&h, fb, 0, Some(MS(500)), true, 70)[0], 1);
         // Without a threshold the fallback order stays.
-        assert_eq!(order(&h, fb, 0, None, true)[0], 0);
+        assert_eq!(order(&h, fb, 0, None, true, 70)[0], 0);
         // A good check in between starts the count again.
         let mut h = measured(&[Some(800), Some(100)], 1, 500);
         for (h, d) in h.iter_mut().zip([300, 100]) {
@@ -649,7 +698,7 @@ mod tests {
             h.checked(Some(MS(d)), Some(MS(500)));
         }
         assert_eq!(h[0].over, 1);
-        assert_eq!(order(&h, fb, 0, Some(MS(500)), true)[0], 0);
+        assert_eq!(order(&h, fb, 0, Some(MS(500)), true, 70)[0], 0);
     }
 
     #[test]
@@ -658,25 +707,25 @@ mod tests {
         let t = Some(MS(500));
         // 520 ms against 490 ms: below the threshold, but not better by 100 ms.
         let h = measured(&[Some(520), Some(490)], 3, 500);
-        assert_eq!(order(&h, fb, 0, t, true)[0], 0);
+        assert_eq!(order(&h, fb, 0, t, true, 70)[0], 0);
         // 520 against 400: clearly better.
         let h = measured(&[Some(520), Some(400)], 3, 500);
-        assert_eq!(order(&h, fb, 0, t, true)[0], 1);
+        assert_eq!(order(&h, fb, 0, t, true, 70)[0], 1);
         // Everything over the threshold: stay on the current member, wherever
         // the fallback order would go.
         let h = measured(&[Some(900), Some(700), Some(600)], 3, 500);
-        assert_eq!(order(&h, fb, 0, t, true)[0], 0);
-        assert_eq!(order(&h, fb, 1, t, true)[0], 1);
+        assert_eq!(order(&h, fb, 0, t, true, 70)[0], 0);
+        assert_eq!(order(&h, fb, 1, t, true, 70)[0], 1);
         let lp = BalancerStrategy::LeastPing;
         assert_eq!(
-            order(&h, lp, 0, t, true)[0],
+            order(&h, lp, 0, t, true, 70)[0],
             0,
             "leastPing does not hop either"
         );
-        assert_eq!(order(&h, lp, 0, None, true)[0], 2);
+        assert_eq!(order(&h, lp, 0, None, true, 70)[0], 2);
         // The fastest one below the threshold wins; slow and down ones are not candidates.
         let h = measured(&[Some(900), Some(450), None, Some(200)], 2, 500);
-        let o = order(&h, fb, 0, t, true);
+        let o = order(&h, fb, 0, t, true, 70);
         assert_eq!(o[0], 3);
         assert_eq!(*o.last().unwrap(), 2, "down comes last");
     }
@@ -688,15 +737,15 @@ mod tests {
         // The first one is slow, the current (second) one is fine: no hop to
         // the even faster third one.
         let h = measured(&[Some(900), Some(300), Some(50)], 2, 500);
-        assert_eq!(order(&h, fb, 1, t, true)[0], 1);
+        assert_eq!(order(&h, fb, 1, t, true, 70)[0], 1);
         // The first one is back below the threshold: fallback returns to it.
         let h = measured(&[Some(200), Some(300), Some(50)], 1, 500);
-        assert_eq!(order(&h, fb, 1, t, true)[0], 0);
+        assert_eq!(order(&h, fb, 1, t, true, 70)[0], 0);
         // A check that fails counts as over the threshold; the member is down
         // anyway and the next one takes over at once.
         let h = measured(&[None, Some(300)], 1, 500);
         assert_eq!(h[0].over, 1);
-        assert_eq!(order(&h, fb, 0, t, true)[0], 1);
+        assert_eq!(order(&h, fb, 0, t, true, 70)[0], 1);
     }
 
     #[tokio::test]
@@ -725,7 +774,7 @@ mod tests {
                 h.checked(Some(MS(*d)), None);
             }
             let dwell_over = since == usize::MAX || n - since >= dwell_rounds;
-            let next = order(&h, lp, cur, None, dwell_over)[0];
+            let next = order(&h, lp, cur, None, dwell_over, 70)[0];
             if next != cur {
                 (cur, since, switches) = (next, n, switches + 1);
             }
@@ -762,23 +811,23 @@ mod tests {
         let lp = BalancerStrategy::LeastPing;
         // Twice as fast: switches after the dwell time, not before.
         let h = measured(&[Some(300), Some(150)], 3, 5000);
-        assert_eq!(order(&h, lp, 0, None, false)[0], 0);
-        assert_eq!(order(&h, lp, 0, None, true)[0], 1);
+        assert_eq!(order(&h, lp, 0, None, false, 70)[0], 0);
+        assert_eq!(order(&h, lp, 0, None, true, 70)[0], 1);
         // 246 against 291 is not clearly faster, even after the dwell time.
         let h = measured(&[Some(291), Some(246)], 3, 5000);
-        assert_eq!(order(&h, lp, 0, None, true)[0], 0);
+        assert_eq!(order(&h, lp, 0, None, true, 70)[0], 0);
         // A current member that failed is left at once.
         let h = measured(&[None, Some(246)], 1, 5000);
-        assert_eq!(order(&h, lp, 0, None, false)[0], 1);
+        assert_eq!(order(&h, lp, 0, None, false, 70)[0], 1);
         // A slow one (over the threshold twice) too.
         let h = measured(&[Some(900), Some(600)], 2, 500);
         assert_eq!(
-            order(&h, lp, 0, Some(MS(500)), false)[0],
+            order(&h, lp, 0, Some(MS(500)), false, 70)[0],
             0,
             "all slow: stays"
         );
         let h = measured(&[Some(900), Some(300)], 2, 500);
-        assert_eq!(order(&h, lp, 0, Some(MS(500)), false)[0], 1);
+        assert_eq!(order(&h, lp, 0, Some(MS(500)), false, 70)[0], 1);
     }
 
     fn sess() -> Session {
@@ -916,5 +965,70 @@ mod tests {
         drop(lb);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(weak.upgrade().is_none());
+    }
+
+    /// A server answering 200 to `/ok`, 500 to `/err` and 204 to anything else.
+    async fn http_by_path() -> std::net::SocketAddr {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let line = if req.starts_with("GET /ok ") {
+                        "HTTP/1.1 200 OK"
+                    } else if req.starts_with("GET /err ") {
+                        "HTTP/1.1 500 Oops"
+                    } else if req.starts_with("GET /redir ") {
+                        "HTTP/1.1 302 Found"
+                    } else {
+                        "HTTP/1.1 204 No Content"
+                    };
+                    let _ = s
+                        .write_all(format!("{line}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                        .await;
+                });
+            }
+        });
+        addr
+    }
+
+    async fn check_with(probe: &str, fallback: Option<&str>) -> bool {
+        let srv = http_by_path().await;
+        let m = fake("m", srv);
+        let mut cfg = config(BalancerStrategy::Fallback);
+        cfg.probe_url = probe.into();
+        cfg.probe_url_fallback = fallback.map(Into::into);
+        let lb = BalancerOutbound::new(&cfg, vec![m.clone() as Arc<dyn Outbound>]).unwrap();
+        lb.inner.check(m.as_ref()).await.is_ok()
+    }
+
+    #[test]
+    fn only_2xx_is_alive() {
+        assert!(probe_status_ok(204) && probe_status_ok(200));
+        assert!(!probe_status_ok(302) && !probe_status_ok(404) && !probe_status_ok(500));
+    }
+
+    #[tokio::test]
+    async fn probe_accepts_200_and_204_and_uses_the_fallback() {
+        assert!(check_with("http://probe.test/ok", None).await, "200");
+        assert!(check_with("http://probe.test/generate_204", None).await, "204");
+        assert!(!check_with("http://probe.test/err", None).await, "500");
+        assert!(!check_with("http://probe.test/redir", None).await, "302");
+        // The main address fails, the fallback answers: the member is alive.
+        assert!(check_with("http://probe.test/err", Some("http://fb.test/ok")).await);
+        // Both fail.
+        assert!(!check_with("http://probe.test/err", Some("http://fb.test/err")).await);
+        // The main address answers: the fallback is not needed.
+        assert!(check_with("http://probe.test/ok", Some("http://fb.test/err")).await);
+    }
+
+    #[test]
+    fn switch_ratio_is_configurable() {
+        let (b, c) = (MS(400), MS(500));
+        assert!(!clearly_faster(b, c, 70));
+        assert!(clearly_faster(b, c, 90));
     }
 }

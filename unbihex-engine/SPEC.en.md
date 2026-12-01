@@ -1059,7 +1059,7 @@ stack allows it). Names a domain rule blocks are not resolved by the TUN DNS ser
 
 ### 11.16 Balancer
 
-`{"type": "balancer", "tag", "outbounds": [tags], "strategy"?, "probe_url"?, "probe_interval_secs"?, "probe_timeout_secs"?, "latency_threshold_ms"?}`
+`{"type": "balancer", "tag", "outbounds": [tags], "strategy"?, "probe_url"?, "probe_url_fallback"?, "probe_interval_secs"?, "probe_timeout_secs"?, "latency_threshold_ms"?, "min_dwell_secs"?, "switch_ratio_percent"?}`
 is a group of other outbounds (issue #46); every **new** connection goes through one of them, open ones stay where
 they are.
 
@@ -1068,8 +1068,8 @@ they are.
   belongs to a balancer; with no member left it is an error.
 - `strategy`: `fallback` (default), the first live member in order; `leastPing` (or `least_ping`), the live member
   with the lowest smoothed delay (EWMA of the checks, alpha 0.3; a failed check resets it). Hysteresis: a healthy
-  current member stays at least `MIN_DWELL` = 60 s (the first choice after start is not held), then gives way only
-  to one whose delay is at most 70 % of its own and lower by at least 50 ms. A failure of the current member, or
+  current member stays at least `min_dwell_secs` (60; 0..=86400; the first choice after start is not held), then gives
+  way only to one whose delay is at most `switch_ratio_percent` (70; 1..=100) % of its own and lower by at least 50 ms. A failure of the current member, or
   "slow" by the threshold (below), switches at once. Members
   not checked yet count as live and come after the measured ones; those known to be down come last (when none works,
   all are tried).
@@ -1080,8 +1080,12 @@ they are.
   circles. The decision is made after every check and becomes the current member at once.
 - Checks: a `GET` of `probe_url` (default `https://www.gstatic.com/generate_204`, `http://` or `https://`; TLS with
   rustls's own ClientHello, ALPN `http/1.1`) through every member in parallel: at once when built, then every
-  `probe_interval_secs` (60), and no sooner than 5 s after a failed connection. Live means a 2xx/3xx answer within
-  `probe_timeout_secs` (5); the delay is the time to the status line.
+  `probe_interval_secs` (60), and no sooner than 5 s after a failed connection. Live means a **2xx** answer within
+  `probe_timeout_secs` (5): 204 from `generate_204`, 200 from `captive.apple.com`; a 3xx (a portal redirect) is not
+  success. The delay is the time to the status line.
+- `probe_url_fallback` (optional, same format): when `probe_url` does not answer (error, non-2xx, timeout), it is
+  requested through the member, with its own `probe_timeout_secs`; if it answers the member is alive (the delay is the
+  fallback's response time). If both fail the member is down.
 - A connection (TCP and UDP) tries the members in this order; an error or 4 s without an answer (the last one gets the
   whole `handshake_timeout`) marks the member down, brings the next check forward and moves on to the next member.
   `Unsupported` for UDP (SOCKS5) is not a failure.

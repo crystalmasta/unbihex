@@ -594,9 +594,13 @@ pub struct BalancerConfig {
     /// How a member is picked for a new connection.
     #[serde(default)]
     pub strategy: BalancerStrategy,
-    /// Requested through every member to check it; any 2xx or 3xx is fine.
+    /// Requested through every member to check it; any 2xx status is fine
+    /// (204 for `generate_204`, 200 for Apple's captive check).
     #[serde(default = "default_probe_url")]
     pub probe_url: String,
+    /// Tried when `probe_url` does not answer: a member that answers it is alive.
+    #[serde(default)]
+    pub probe_url_fallback: Option<String>,
     /// How often every member is checked, in seconds.
     #[serde(default = "default_probe_interval")]
     pub probe_interval_secs: u64,
@@ -607,6 +611,13 @@ pub struct BalancerConfig {
     /// fail) twice in a row, to a member below it; 0 turns this off.
     #[serde(default)]
     pub latency_threshold_ms: u32,
+    /// `leastPing`: a healthy current member stays at least this long, in seconds.
+    #[serde(default = "default_min_dwell")]
+    pub min_dwell_secs: u64,
+    /// `leastPing`: a new member needs at most this share (percent, 1..=100) of
+    /// the current member's smoothed delay to take its place.
+    #[serde(default = "default_switch_ratio")]
+    pub switch_ratio_percent: u32,
 }
 
 /// How a balancer picks a member.
@@ -626,6 +637,28 @@ pub const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 
 fn default_probe_url() -> String {
     DEFAULT_PROBE_URL.into()
+}
+
+/// Default `min_dwell_secs`.
+pub const DEFAULT_MIN_DWELL_SECS: u64 = 60;
+/// Default `switch_ratio_percent`.
+pub const DEFAULT_SWITCH_RATIO_PERCENT: u32 = 70;
+
+fn default_min_dwell() -> u64 {
+    DEFAULT_MIN_DWELL_SECS
+}
+
+fn default_switch_ratio() -> u32 {
+    DEFAULT_SWITCH_RATIO_PERCENT
+}
+
+/// Checks a probe URL: `http://` or `https://` with a host.
+pub fn check_probe_url(url: &str) -> std::result::Result<(), String> {
+    let u = url::Url::parse(url).map_err(|e| e.to_string())?;
+    if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+        return Err("must be an http:// or https:// URL".into());
+    }
+    Ok(())
 }
 
 fn default_probe_interval() -> u64 {
@@ -2013,11 +2046,24 @@ impl Config {
                     Some(_) => {}
                 }
             }
-            let url = url::Url::parse(&b.probe_url)
-                .map_err(|e| Error::config(format!("balancer {}: probe_url: {e}", b.tag)))?;
-            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            for (name, url) in [
+                ("probe_url", Some(&b.probe_url)),
+                ("probe_url_fallback", b.probe_url_fallback.as_ref()),
+            ] {
+                if let Some(url) = url {
+                    check_probe_url(url)
+                        .map_err(|e| Error::config(format!("balancer {}: {name}: {e}", b.tag)))?;
+                }
+            }
+            if !(1..=100).contains(&b.switch_ratio_percent) {
                 return Err(Error::config(format!(
-                    "balancer {}: probe_url must be an http:// or https:// URL",
+                    "balancer {}: switch_ratio_percent must be 1..=100",
+                    b.tag
+                )));
+            }
+            if b.min_dwell_secs > 86_400 {
+                return Err(Error::config(format!(
+                    "balancer {}: min_dwell_secs must be at most 86400",
                     b.tag
                 )));
             }
@@ -2291,12 +2337,19 @@ mod tests {
         assert_eq!(b.strategy, BalancerStrategy::LeastPing);
         assert_eq!(b.probe_url, DEFAULT_PROBE_URL);
         assert_eq!((b.probe_interval_secs, b.probe_timeout_secs, b.latency_threshold_ms), (60, 5, 0));
+        assert_eq!((b.probe_url_fallback.as_deref(), b.min_dwell_secs, b.switch_ratio_percent), (None, 60, 70));
+        let c = cfg(r#"{"type":"balancer","tag":"auto","outbounds":["a"],"probe_url_fallback":"http://cp.cloudflare.com/generate_204","min_dwell_secs":10,"switch_ratio_percent":50}"#).unwrap();
+        assert!(matches!(&c.outbounds[2], OutboundConfig::Balancer(b) if b.probe_url_fallback.is_some() && b.min_dwell_secs == 10 && b.switch_ratio_percent == 50));
         let c = cfg(r#"{"type":"balancer","tag":"auto","outbounds":["a"],"latency_threshold_ms":500}"#).unwrap();
         assert!(matches!(&c.outbounds[2], OutboundConfig::Balancer(b) if b.strategy == BalancerStrategy::Fallback && b.latency_threshold_ms == 500));
         for (bad, why) in [
             (r#"{"type":"balancer","tag":"auto","outbounds":[]}"#, "no outbounds"),
             (r#"{"type":"balancer","tag":"auto","outbounds":["x"]}"#, "unknown"),
             (r#"{"type":"balancer","tag":"auto","outbounds":["a","a"]}"#, "twice"),
+            (r#"{"type":"balancer","tag":"auto","outbounds":["a"],"probe_url_fallback":"ftp://x/"}"#, "probe_url_fallback"),
+            (r#"{"type":"balancer","tag":"auto","outbounds":["a"],"switch_ratio_percent":0}"#, "switch_ratio_percent"),
+            (r#"{"type":"balancer","tag":"auto","outbounds":["a"],"switch_ratio_percent":101}"#, "switch_ratio_percent"),
+            (r#"{"type":"balancer","tag":"auto","outbounds":["a"],"min_dwell_secs":100000}"#, "min_dwell_secs"),
             (r#"{"type":"balancer","tag":"auto","outbounds":["auto"]}"#, "balancer itself"),
             (r#"{"type":"balancer","tag":"auto","outbounds":["a"],"probe_url":"ftp://x/"}"#, "probe_url"),
             (r#"{"type":"balancer","tag":"auto","outbounds":["a"],"strategy":"random"}"#, "unknown variant"),
