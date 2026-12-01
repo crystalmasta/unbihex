@@ -118,6 +118,16 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// The server stopped (or started again) answering: the window and tray are redrawn
+/// (the tray's status line and tooltip carry the warning), and a fresh "down" gets a
+/// toast and the "server-down" event; the detector holds it to once in 5 minutes.
+fn server_health_event(app: &AppHandle, change: unbihex_client_core::health::HealthChange) {
+    if let (true, Some(down)) = (change.notify, change.down) {
+        let _ = app.emit("server-down", down);
+    }
+    notify(app);
+}
+
 fn notify(app: &AppHandle) {
     let _ = app.emit("state-changed", ());
     #[cfg(desktop)]
@@ -1090,10 +1100,11 @@ fn update_tray(app: &AppHandle) {
                     .current_server()
                     .or(selected_name.as_deref())
                     .unwrap_or("сервер");
+                let down = if status.server_down.is_some() { " · не отвечает" } else { "" };
                 (
-                    format!("● Подключено: {name}"),
+                    format!("{} Подключено: {name}{down}", if down.is_empty() { "●" } else { "⚠" }),
                     "Отключить".to_string(),
-                    format!("Unbihex · Подключено: {name}"),
+                    format!("Unbihex · Подключено: {name}{down}"),
                     tray_icon(true),
                 )
             } else {
@@ -1438,6 +1449,10 @@ pub fn run() {
             android_vpn::attach(owner, app.handle().clone());
             logs::set_level(&level, &client.settings().log_level);
             devmode::setup(app.handle(), &client);
+            {
+                let handle = app.handle().clone();
+                client.on_server_health(move |change| server_health_event(&handle, change));
+            }
             {
                 let client = client.clone();
                 logs::on_connect_timeout(move || client.whitelist.note_timeout());

@@ -187,6 +187,7 @@ label.panel-title { display: block; color: var(--text); font-size: inherit; }
 }
 .segmented button.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
 .hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+.warn-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .warn { margin-top: 10px; background: var(--warn-soft); color: var(--warn); border-radius: 10px; padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
 
 .quota { display: grid; gap: 6px; }

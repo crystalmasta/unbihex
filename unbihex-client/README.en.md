@@ -105,6 +105,7 @@ background colour in `icons/android/values/ic_launcher_background.xml` with `#0B
   fingerprint, auto-select and templates, copy the name, delete) are in a "⋯" menu, which a long press or a right
   click also opens. "О программе" opens the General tab, with a "Поддержать автора" (support the author) link.
 - Speed and traffic statistics, a log, a tray icon, auto-connect.
+- "Server not responding": 10 proxy connections within 30 s with no byte from the server and no success shows a banner on Home (with auto-select: none of the group answers), a tray and Android notification warning, at most once per 5 minutes; the client never switches the server by itself.
 - Developer mode (for testers): seven taps on the version line at the bottom of "Общие" — "Режим разработчика
   включён"; it is turned off there too. "Журнал" gets an "Обычный / Соединения" switch: every TCP connection and UDP
   flow (time, application, domain or address, port, protocol, the rule that matched, the route — direct, server or

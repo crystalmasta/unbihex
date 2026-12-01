@@ -4,12 +4,13 @@ import { $, $$, esc, fmtBytes, fmtDuration } from "../../shared/lib/index.js";
 import { pingServers } from "../../shared/api/index.js";
 import { refresh, render, store } from "../../shared/model/index.js";
 import { fillSelect, setHtml, toast } from "../../shared/ui/index.js";
-import { pingHtml, pingUsesProtocol, pinging, selectedServer } from "../../entities/server/index.js";
+import { pingHtml, pingUsesProtocol, pinging, selectedServer, serverDownText } from "../../entities/server/index.js";
 import { MODE_HINTS, ROUTING_HINTS } from "../../entities/settings/index.js";
 import { quotaHtml } from "../../entities/subscription/index.js";
 import { activeTemplate, templates } from "../../entities/template/index.js";
 import { toggleConnect } from "../../features/connect/index.js";
 import { relaunchAdmin } from "../../features/elevate/index.js";
+import { pingAll } from "../../features/ping/index.js";
 import { updateSettings } from "../../features/quick-settings/index.js";
 import { allowStoreApps, undoStoreApps } from "../../features/store-apps/index.js";
 
@@ -82,6 +83,11 @@ export function renderHome() {
   const current = st.connected ? st.auto_server || (st.info && st.info.server_name) : null;
   $("#chip-name").textContent = current || (sel ? sel.name : "не выбран");
   renderHomePing(current, st.connected && st.auto_server, sel, st.connected && !busy);
+
+  // The server does not answer (backend detector): said, never fixed by itself.
+  const down = st.connected && !busy ? st.server_down : null;
+  $("#server-down").hidden = !down;
+  if (down) $("#server-down-text").textContent = serverDownText(down);
 
   if (busy) {
     $("#status-text").textContent = st.connected ? "Отключение…" : "Подключение…";
@@ -179,6 +185,7 @@ export function initHome() {
     const id = e.target.value || null;
     if ((store.S.data.settings.auto_template || null) !== id) updateSettings({ auto_template: id });
   });
+  $("#down-ping").addEventListener("click", () => pingAll($("#down-ping")));
   $("#relaunch-admin").addEventListener("click", relaunchAdmin);
   $("#store-allow").addEventListener("click", allowStoreApps);
   $("#store-undo").addEventListener("click", undoStoreApps);
