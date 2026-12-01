@@ -388,6 +388,8 @@ pub struct Settings {
     pub geosite_url: String,
     /// Where to download `geoip.dat`.
     pub geoip_url: String,
+    /// Base address of the per-category `.srs` rule sets (https only).
+    pub geo_srs_url: String,
     /// Refresh the rule databases once a week.
     pub geo_auto_update: bool,
     /// Block ads and trackers listed in the downloaded hosts lists (issue #28).
@@ -561,6 +563,7 @@ impl Default for Settings {
             log_level: "info".into(),
             geosite_url: crate::geo::DEFAULT_GEOSITE_URL.into(),
             geoip_url: crate::geo::DEFAULT_GEOIP_URL.into(),
+            geo_srs_url: crate::geo::DEFAULT_SRS_BASE.into(),
             geo_auto_update: true,
             adblock: false,
             adblock_lists: crate::adblock::DEFAULT_LISTS.iter().map(|u| u.to_string()).collect(),
@@ -622,16 +625,52 @@ pub struct AdblockStatus {
     pub last_error: Option<String>,
 }
 
-/// State of the downloaded `geosite.dat` / `geoip.dat`.
+/// Where the rules of a category come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GeoSource {
+    /// The per-category `.srs` file.
+    Srs,
+    /// The full `geosite.dat` / `geoip.dat`.
+    Dat,
+    /// Nowhere: rules naming it refuse to connect.
+    #[default]
+    None,
+}
+
+/// One category (`geosite-<name>` / `geoip-<code>`) of the rule databases.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeoFile {
+    /// Last successful download or "not modified" answer, Unix seconds.
+    pub updated_at: Option<u64>,
+    /// `ETag` of the cached `.srs` for the conditional request.
+    pub etag: Option<String>,
+    /// Rules in the cached `.srs`.
+    pub rules: u64,
+    /// The server has no `.srs` for it (HTTP 404).
+    pub not_found: bool,
+    /// Where the rules come from now.
+    pub source: GeoSource,
+    /// Error of the last download.
+    pub error: Option<String>,
+}
+
+/// State of the downloaded rule databases: per-category `.srs` files and,
+/// as a fallback, the full `geosite.dat` / `geoip.dat`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeoStatus {
-    /// Last successful download, Unix seconds.
+    /// Last successful update, Unix seconds.
     pub updated_at: Option<u64>,
-    /// Useful geosite categories found in the file.
+    /// Useful geosite categories found in `geosite.dat`.
     pub sites: Vec<String>,
-    /// Useful geoip codes found in the file.
+    /// Useful geoip codes found in `geoip.dat`.
     pub ips: Vec<String>,
+    /// The used categories by tag (`geosite-<name>`, `geoip-<code>`).
+    pub files: std::collections::BTreeMap<String, GeoFile>,
+    /// The user asked for the full `.dat` files: updates keep them.
+    pub dat_manual: bool,
     /// Error of the last download.
     pub last_error: Option<String>,
 }

@@ -1057,10 +1057,24 @@ impl Client {
         self.controller.reload(&servers, &settings, &self.geo()).await.map_err(|e| explain_chain(e, &servers))
     }
 
-    /// Downloads the rule databases.
+    /// Updates the rule sets of the categories in use (`.srs`, on demand).
     pub async fn update_geodata(&self) -> Result<crate::model::GeoStatus> {
         let settings = self.settings();
-        match crate::geo::update(&self.dir, &settings).await {
+        let prev = self.data.read().geo.clone();
+        let result = crate::geo::update(&self.dir, &settings, &prev).await;
+        self.store_geo(result)
+    }
+
+    /// Downloads the full `geosite.dat` / `geoip.dat` for categories without a `.srs`.
+    pub async fn update_geodata_full(&self) -> Result<crate::model::GeoStatus> {
+        let settings = self.settings();
+        let prev = self.data.read().geo.clone();
+        let result = crate::geo::update_full(&self.dir, &settings, &prev).await;
+        self.store_geo(result)
+    }
+
+    fn store_geo(&self, result: Result<crate::model::GeoStatus>) -> Result<crate::model::GeoStatus> {
+        match result {
             Ok(status) => {
                 self.mutate(|d| {
                     d.geo = status.clone();

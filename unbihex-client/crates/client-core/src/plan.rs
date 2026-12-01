@@ -1,6 +1,6 @@
 //! Builds the engine config (SPEC §5) for a server, the settings and the platform.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 
 use ipnet::IpNet;
@@ -11,7 +11,7 @@ use unbihex_engine::config::DnsUpstream;
 
 use crate::chain::hop_tag;
 use crate::error::{ClientError, Result};
-use crate::geo::Geo;
+use crate::geo::{Geo, Kind};
 use crate::links::outbound_json_with;
 use crate::model::{AutoSelect, RoutingMode, Server, Settings};
 
@@ -123,7 +123,7 @@ impl Matchers {
     }
 
     /// Up to two rules (domains, then networks) sending matches to `outbound`.
-    fn rules(&self, outbound: &str) -> Vec<Value> {
+    fn rules(&self, outbound: &str, geo: &Geo) -> Vec<Value> {
         let mut out = Vec::new();
         if !(self.domain.is_empty() && self.suffix.is_empty() && self.keyword.is_empty()) {
             let mut r = json!({ "outbound": outbound });
@@ -141,29 +141,70 @@ impl Matchers {
         if !self.cidr.is_empty() {
             out.push(json!({ "ip_cidr": self.cidr, "outbound": outbound }));
         }
-        if !self.geosite.is_empty() {
-            out.push(json!({ "geosite": self.geosite, "outbound": outbound }));
+        // A category with a cached `.srs` goes through `rule_set`, the rest through the `.dat`.
+        let mut sets = Vec::new();
+        let (mut dat_sites, mut dat_ips) = (Vec::new(), Vec::new());
+        for (kind, names, dat) in [
+            (Kind::Site, &self.geosite, &mut dat_sites),
+            (Kind::Ip, &self.geoip, &mut dat_ips),
+        ] {
+            for c in names {
+                let tag = kind.tag(c);
+                if geo.srs.contains_key(&tag) {
+                    sets.push(tag);
+                } else {
+                    dat.push(c.clone());
+                }
+            }
         }
-        if !self.geoip.is_empty() {
-            out.push(json!({ "geoip": self.geoip, "outbound": outbound }));
+        if !dat_sites.is_empty() {
+            out.push(json!({ "geosite": dat_sites, "outbound": outbound }));
+        }
+        if !dat_ips.is_empty() {
+            out.push(json!({ "geoip": dat_ips, "outbound": outbound }));
+        }
+        if !sets.is_empty() {
+            out.push(json!({ "rule_set": sets, "outbound": outbound }));
         }
         out
     }
 
     /// Checks that the databases have every referenced category.
     fn check(&self, geo: &Geo) -> Result<()> {
-        if let Some(c) = self.geosite.iter().find(|c| !geo.has_site(c)) {
-            return Err(ClientError::Input(format!(
-                "нет категории geosite:{c} — скачайте или обновите базы правил в настройках"
-            )));
-        }
-        if let Some(c) = self.geoip.iter().find(|c| !geo.has_ip(c)) {
-            return Err(ClientError::Input(format!(
-                "нет кода geoip:{c} — скачайте или обновите базы правил в настройках"
-            )));
+        for (kind, names) in [(Kind::Site, &self.geosite), (Kind::Ip, &self.geoip)] {
+            if let Some(c) = names.iter().find(|c| !geo.has(kind, c)) {
+                return Err(ClientError::Input(geo.unavailable(kind, c)));
+            }
         }
         Ok(())
     }
+}
+
+/// The categories the current settings refer to: the user's lists and the
+/// routing preset. Only these are downloaded.
+pub fn used_categories(settings: &Settings) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut sites = BTreeSet::new();
+    let mut ips = BTreeSet::new();
+    let lists = [&settings.block_list, &settings.proxy_list, &settings.direct_list];
+    for list in lists {
+        let m = Matchers::from_entries(list.iter().map(String::as_str));
+        sites.extend(m.geosite);
+        ips.extend(m.geoip);
+    }
+    match settings.routing {
+        RoutingMode::BypassRu => {
+            sites.insert("category-ru".into());
+            ips.insert("ru".into());
+        }
+        RoutingMode::BlockedOnly => {
+            sites.insert("ru-blocked".into());
+            ips.insert("ru-blocked".into());
+        }
+        RoutingMode::Global | RoutingMode::OnlyListed => {}
+    }
+    sites.retain(|n| crate::geo::valid_name(n));
+    ips.retain(|n| crate::geo::valid_name(n));
+    (sites, ips)
 }
 
 fn clean_domain(d: &str) -> String {
@@ -187,7 +228,7 @@ fn push_list<'a>(
 ) -> Result<()> {
     let m = Matchers::from_entries(entries);
     m.check(geo)?;
-    rules.extend(m.rules(outbound));
+    rules.extend(m.rules(outbound, geo));
     Ok(())
 }
 
@@ -465,6 +506,23 @@ pub fn build_config_json(
             route["default_mark"] = json!(m);
         }
     }
+    // Rule sets of the categories that came from `.srs` files.
+    let mut sets: Vec<Value> = Vec::new();
+    for tag in rules
+        .iter()
+        .filter_map(|r| r.get("rule_set").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if let Some(path) = geo.srs.get(tag)
+            && !sets.iter().any(|s| s["tag"] == tag)
+        {
+            sets.push(json!({ "tag": tag, "path": path }));
+        }
+    }
+    if !sets.is_empty() {
+        route["rule_sets"] = json!(sets);
+    }
     if uses("geosite")
         && let Some(p) = &geo.geosite
     {
@@ -733,7 +791,7 @@ mod tests {
             geoip: Some(dir.join("geoip.dat")),
             sites: vec!["category-ru".into(), "ru-blocked".into()],
             ips: vec!["ru".into()],
-            adblock: None,
+            ..Geo::default()
         };
         let mut s = Settings {
             routing: RoutingMode::BypassRu,
@@ -756,6 +814,36 @@ mod tests {
         s.routing = RoutingMode::Global;
         s.proxy_list = vec!["geoip:cn".into()];
         assert!(build_config_json(&[server()], &s, &geo, Target::Mobile).is_err());
+    }
+
+    #[test]
+    fn rule_sets_beat_the_dat_and_a_missing_category_refuses_to_connect() {
+        let dir = std::env::temp_dir();
+        let mut geo = Geo {
+            geosite: Some(dir.join("geosite.dat")),
+            sites: vec!["both".into(), "dat-only".into()],
+            ..Geo::default()
+        };
+        geo.srs.insert("geosite-both".into(), dir.join("geosite-both.srs"));
+        let mut s = Settings {
+            routing: RoutingMode::OnlyListed,
+            direct_list: vec!["geosite:both".into(), "geosite:dat-only".into(), "geosite:both".into()],
+            ..Default::default()
+        };
+        let v: serde_json::Value =
+            serde_json::from_str(&build_config_json(&[server()], &s, &geo, Target::DesktopProxy).unwrap()).unwrap();
+        let rules = &v["route"]["rules"];
+        assert_eq!(rules[0]["geosite"], json!(["dat-only"]));
+        assert_eq!(rules[1]["rule_set"], json!(["geosite-both", "geosite-both"]));
+        assert_eq!(v["route"]["rule_sets"].as_array().unwrap().len(), 1, "one entry per tag");
+        assert!(v["route"]["geosite"].is_string());
+        // No `.srs` on the server and nowhere else: refused, not skipped.
+        s.direct_list = vec!["geosite:nowhere".into()];
+        geo.not_found.insert("geosite-nowhere".into());
+        let e = build_config_json(&[server()], &s, &geo, Target::DesktopProxy).unwrap_err().to_string();
+        assert!(e.contains("«geosite:nowhere» нет в базах"), "{e}");
+        s.direct_list = vec!["geosite:../x".into()];
+        assert!(build_config_json(&[server()], &s, &geo, Target::DesktopProxy).is_err());
     }
 
     #[test]
