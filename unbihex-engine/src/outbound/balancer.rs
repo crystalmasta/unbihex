@@ -28,9 +28,14 @@ use crate::session::{Network, Session};
 /// A connection through a member that has not answered within this long moves
 /// on to the next member (the last one gets the dispatcher's whole timeout).
 const MEMBER_TIMEOUT: Duration = Duration::from_secs(4);
-/// `leastPing` keeps the current member unless another is faster by this much,
-/// so close delays do not make it flap.
+/// `leastPing` keeps the current member unless another is faster by at least
+/// this much (and by [`SWITCH_RATIO`]), so close delays do not make it flap.
 const TOLERANCE: Duration = Duration::from_millis(50);
+/// A healthy current member of `leastPing` stays at least this long.
+const MIN_DWELL: Duration = Duration::from_secs(60);
+/// A new member must have at most this share (percent) of the current member's
+/// smoothed delay to take its place.
+const SWITCH_RATIO: u32 = 70;
 /// Checks after a failure are at least this far apart.
 const MIN_RECHECK: Duration = Duration::from_secs(5);
 /// Checks in a row over the latency threshold before a member counts as slow.
@@ -66,6 +71,8 @@ pub struct BalancerState {
 struct Health {
     alive: Option<bool>,
     delay: Option<Duration>,
+    /// Delay smoothed over checks (EWMA, alpha 0.3); what `leastPing` compares.
+    smooth: Option<Duration>,
     /// Checks in a row over the latency threshold or failed.
     over: u8,
 }
@@ -75,6 +82,10 @@ impl Health {
     fn checked(&mut self, delay: Option<Duration>, threshold: Option<Duration>) {
         self.alive = Some(delay.is_some());
         self.delay = delay;
+        self.smooth = delay.map(|d| match self.smooth {
+            Some(old) => (d.mul_f64(0.3) + old.mul_f64(0.7)).max(Duration::from_micros(1)),
+            None => d,
+        });
         let over = match (delay, threshold) {
             (_, None) => false,
             (Some(d), Some(t)) => d > t,
@@ -108,6 +119,9 @@ struct Inner {
     health: Mutex<Vec<Health>>,
     /// The member the last connection went to.
     current: AtomicUsize,
+    /// When `current` last changed; `None` until the first change (the
+    /// starting choice is not held).
+    since: Mutex<Option<Instant>>,
     probe: Probe,
     /// Wakes the checker early: a connection through a member failed.
     recheck: Arc<Notify>,
@@ -186,6 +200,7 @@ impl BalancerOutbound {
             threshold: (cfg.latency_threshold_ms > 0)
                 .then(|| Duration::from_millis(cfg.latency_threshold_ms.into())),
             current: AtomicUsize::new(0),
+            since: Mutex::new(None),
             probe,
             recheck: Arc::new(Notify::new()),
         });
@@ -218,6 +233,7 @@ fn order(
     strategy: BalancerStrategy,
     current: usize,
     threshold: Option<Duration>,
+    dwell_over: bool,
 ) -> Vec<usize> {
     let down = |i: usize| health[i].alive == Some(false);
     let mut up: Vec<usize> = (0..health.len()).filter(|&i| !down(i)).collect();
@@ -233,8 +249,9 @@ fn order(
         if let (Some(&best), Some(cur)) = (up.first(), health.get(current))
             && best != current
             && !down(current)
-            && let (Some(b), Some(c)) = (health[best].delay, cur.delay)
-            && c <= b + TOLERANCE
+            && let (Some(b), Some(c)) = (health[best].smooth, cur.smooth)
+            && !(threshold.is_some() && cur.over >= SLOW_CHECKS)
+            && (!dwell_over || !clearly_faster(b, c))
         {
             to_front(&mut up, current);
         }
@@ -244,6 +261,11 @@ fn order(
     }
     up.extend((0..health.len()).filter(|&i| down(i)));
     up
+}
+
+/// Whether delay `b` beats `c` by [`SWITCH_RATIO`] and by [`TOLERANCE`].
+fn clearly_faster(b: Duration, c: Duration) -> bool {
+    b * 100 <= c * SWITCH_RATIO && b + TOLERANCE <= c
 }
 
 /// The latency threshold over the strategy's choice `first`: a member over it
@@ -291,7 +313,15 @@ impl Inner {
             self.strategy,
             self.current.load(Ordering::Relaxed),
             self.threshold,
+            self.since.lock().is_none_or(|t| t.elapsed() >= MIN_DWELL),
         )
+    }
+
+    /// Makes `i` the current member; a change starts the dwell time.
+    fn set_current(&self, i: usize) {
+        if self.current.swap(i, Ordering::Relaxed) != i {
+            *self.since.lock() = Some(Instant::now());
+        }
     }
 
     fn failed(&self, i: usize, e: &Error) {
@@ -303,6 +333,7 @@ impl Inner {
         let mut health = self.health.lock();
         health[i].alive = Some(false);
         health[i].delay = None;
+        health[i].smooth = None;
         drop(health);
         self.recheck.notify_one();
     }
@@ -353,7 +384,7 @@ impl Inner {
         if self.threshold.is_some()
             && let Some(&best) = self.order().first()
         {
-            self.current.store(best, Ordering::Relaxed);
+            self.set_current(best);
         }
     }
 
@@ -452,7 +483,7 @@ impl Outbound for BalancerOutbound {
             };
             match r {
                 Ok(s) => {
-                    b.current.store(i, Ordering::Relaxed);
+                    b.set_current(i);
                     return Ok(s);
                 }
                 Err(e) => {
@@ -479,7 +510,7 @@ impl Outbound for BalancerOutbound {
             };
             match r {
                 Ok(s) => {
-                    b.current.store(i, Ordering::Relaxed);
+                    b.set_current(i);
                     return Ok(s);
                 }
                 // A member without UDP is not broken.
@@ -603,12 +634,12 @@ mod tests {
         let fb = BalancerStrategy::Fallback;
         // One check over 500 ms: no move yet (a single slow answer is noise).
         let h = measured(&[Some(800), Some(100)], 1, 500);
-        assert_eq!(order(&h, fb, 0, Some(MS(500)))[0], 0);
+        assert_eq!(order(&h, fb, 0, Some(MS(500)), true)[0], 0);
         // Two in a row: the member below the threshold takes over.
         let h = measured(&[Some(800), Some(100)], 2, 500);
-        assert_eq!(order(&h, fb, 0, Some(MS(500)))[0], 1);
+        assert_eq!(order(&h, fb, 0, Some(MS(500)), true)[0], 1);
         // Without a threshold the fallback order stays.
-        assert_eq!(order(&h, fb, 0, None)[0], 0);
+        assert_eq!(order(&h, fb, 0, None, true)[0], 0);
         // A good check in between starts the count again.
         let mut h = measured(&[Some(800), Some(100)], 1, 500);
         for (h, d) in h.iter_mut().zip([300, 100]) {
@@ -618,7 +649,7 @@ mod tests {
             h.checked(Some(MS(d)), Some(MS(500)));
         }
         assert_eq!(h[0].over, 1);
-        assert_eq!(order(&h, fb, 0, Some(MS(500)))[0], 0);
+        assert_eq!(order(&h, fb, 0, Some(MS(500)), true)[0], 0);
     }
 
     #[test]
@@ -627,21 +658,25 @@ mod tests {
         let t = Some(MS(500));
         // 520 ms against 490 ms: below the threshold, but not better by 100 ms.
         let h = measured(&[Some(520), Some(490)], 3, 500);
-        assert_eq!(order(&h, fb, 0, t)[0], 0);
+        assert_eq!(order(&h, fb, 0, t, true)[0], 0);
         // 520 against 400: clearly better.
         let h = measured(&[Some(520), Some(400)], 3, 500);
-        assert_eq!(order(&h, fb, 0, t)[0], 1);
+        assert_eq!(order(&h, fb, 0, t, true)[0], 1);
         // Everything over the threshold: stay on the current member, wherever
         // the fallback order would go.
         let h = measured(&[Some(900), Some(700), Some(600)], 3, 500);
-        assert_eq!(order(&h, fb, 0, t)[0], 0);
-        assert_eq!(order(&h, fb, 1, t)[0], 1);
+        assert_eq!(order(&h, fb, 0, t, true)[0], 0);
+        assert_eq!(order(&h, fb, 1, t, true)[0], 1);
         let lp = BalancerStrategy::LeastPing;
-        assert_eq!(order(&h, lp, 0, t)[0], 0, "leastPing does not hop either");
-        assert_eq!(order(&h, lp, 0, None)[0], 2);
+        assert_eq!(
+            order(&h, lp, 0, t, true)[0],
+            0,
+            "leastPing does not hop either"
+        );
+        assert_eq!(order(&h, lp, 0, None, true)[0], 2);
         // The fastest one below the threshold wins; slow and down ones are not candidates.
         let h = measured(&[Some(900), Some(450), None, Some(200)], 2, 500);
-        let o = order(&h, fb, 0, t);
+        let o = order(&h, fb, 0, t, true);
         assert_eq!(o[0], 3);
         assert_eq!(*o.last().unwrap(), 2, "down comes last");
     }
@@ -653,15 +688,15 @@ mod tests {
         // The first one is slow, the current (second) one is fine: no hop to
         // the even faster third one.
         let h = measured(&[Some(900), Some(300), Some(50)], 2, 500);
-        assert_eq!(order(&h, fb, 1, t)[0], 1);
+        assert_eq!(order(&h, fb, 1, t, true)[0], 1);
         // The first one is back below the threshold: fallback returns to it.
         let h = measured(&[Some(200), Some(300), Some(50)], 1, 500);
-        assert_eq!(order(&h, fb, 1, t)[0], 0);
+        assert_eq!(order(&h, fb, 1, t, true)[0], 0);
         // A check that fails counts as over the threshold; the member is down
         // anyway and the next one takes over at once.
         let h = measured(&[None, Some(300)], 1, 500);
         assert_eq!(h[0].over, 1);
-        assert_eq!(order(&h, fb, 0, t)[0], 1);
+        assert_eq!(order(&h, fb, 0, t, true)[0], 1);
     }
 
     #[tokio::test]
@@ -678,6 +713,72 @@ mod tests {
         assert_eq!(lb.balancer().unwrap().current.as_deref(), Some("fast"));
         lb.connect_tcp(&sess()).await.unwrap();
         assert_eq!(lb.balancer().unwrap().current.as_deref(), Some("fast"));
+    }
+
+    /// Feeds noisy rounds (10 s apart) to `leastPing`; returns the switches.
+    fn flaps(rounds: &[[u64; 3]], dwell_rounds: usize) -> usize {
+        let lp = BalancerStrategy::LeastPing;
+        let mut h = vec![Health::default(); 3];
+        let (mut cur, mut since, mut switches) = (0, usize::MAX, 0);
+        for (n, r) in rounds.iter().enumerate() {
+            for (h, d) in h.iter_mut().zip(r) {
+                h.checked(Some(MS(*d)), None);
+            }
+            let dwell_over = since == usize::MAX || n - since >= dwell_rounds;
+            let next = order(&h, lp, cur, None, dwell_over)[0];
+            if next != cur {
+                (cur, since, switches) = (next, n, switches + 1);
+            }
+        }
+        switches
+    }
+
+    #[test]
+    fn least_ping_does_not_flap_on_noise() {
+        // Three members of about the same speed, each answer jittering by 150 ms.
+        let rounds: Vec<[u64; 3]> = (0..24)
+            .map(|n| {
+                let j = |k: usize| [291, 150, 285, 263, 246, 307, 218, 165][(n * 3 + k * 5) % 8];
+                [j(0), j(1), j(2)]
+            })
+            .collect();
+        // Without smoothing and dwell (the old rule), it hops a lot.
+        let old = {
+            let (mut cur, mut sw) = (0, 0);
+            for r in &rounds {
+                let best = (0..3).min_by_key(|&i| r[i]).unwrap();
+                if best != cur && r[cur] > r[best] + 50 {
+                    (cur, sw) = (best, sw + 1);
+                }
+            }
+            sw
+        };
+        assert!(old >= 5, "old rule: {old}");
+        assert!(flaps(&rounds, 6) <= 1, "{}", flaps(&rounds, 6));
+    }
+
+    #[test]
+    fn least_ping_dwell_and_ratio() {
+        let lp = BalancerStrategy::LeastPing;
+        // Twice as fast: switches after the dwell time, not before.
+        let h = measured(&[Some(300), Some(150)], 3, 5000);
+        assert_eq!(order(&h, lp, 0, None, false)[0], 0);
+        assert_eq!(order(&h, lp, 0, None, true)[0], 1);
+        // 246 against 291 is not clearly faster, even after the dwell time.
+        let h = measured(&[Some(291), Some(246)], 3, 5000);
+        assert_eq!(order(&h, lp, 0, None, true)[0], 0);
+        // A current member that failed is left at once.
+        let h = measured(&[None, Some(246)], 1, 5000);
+        assert_eq!(order(&h, lp, 0, None, false)[0], 1);
+        // A slow one (over the threshold twice) too.
+        let h = measured(&[Some(900), Some(600)], 2, 500);
+        assert_eq!(
+            order(&h, lp, 0, Some(MS(500)), false)[0],
+            0,
+            "all slow: stays"
+        );
+        let h = measured(&[Some(900), Some(300)], 2, 500);
+        assert_eq!(order(&h, lp, 0, Some(MS(500)), false)[0], 1);
     }
 
     fn sess() -> Session {
