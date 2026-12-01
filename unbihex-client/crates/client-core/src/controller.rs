@@ -55,6 +55,8 @@ pub struct Status {
     pub direct_down: u64,
     /// Auto-select: the server new connections go to now.
     pub auto_server: Option<String>,
+    /// The server (with auto-select, the whole group) does not answer; see [`crate::health`].
+    pub server_down: Option<crate::health::ServerDown>,
 }
 
 impl Status {
@@ -95,6 +97,8 @@ pub struct Controller {
     data_dir: PathBuf,
     /// Developer mode: the connection journal of the running engine.
     pub journal: Arc<crate::devlog::Journal>,
+    /// The "server does not answer" detector, fed by the journal's event tap.
+    pub health: Arc<crate::health::Health>,
     running: tokio::sync::Mutex<Option<Running>>,
     ping_env: parking_lot::Mutex<PingEnv>,
 }
@@ -153,8 +157,13 @@ fn explain_start(e: unbihex_engine::Error) -> ClientError {
 impl Controller {
     /// `data_dir` holds the crash-recovery journals.
     pub fn new(data_dir: PathBuf) -> Self {
+        let journal = Arc::new(crate::devlog::Journal::new(data_dir.join("reports")));
+        let health = Arc::new(crate::health::Health::default());
+        let tap = health.clone();
+        journal.set_tap(Arc::new(move |events| tap.feed(events)));
         Controller {
-            journal: Arc::new(crate::devlog::Journal::new(data_dir.join("reports"))),
+            journal,
+            health,
             data_dir,
             running: tokio::sync::Mutex::new(None),
             ping_env: parking_lot::Mutex::new(PingEnv::default()),
@@ -223,6 +232,7 @@ impl Controller {
             direct_up: du,
             direct_down: dd,
             auto_server,
+            server_down: self.health.current(),
         }
     }
 
@@ -348,7 +358,7 @@ impl Controller {
         };
         let info = running.info.clone();
         if let Some(i) = &running.instance {
-            self.journal.attach(i.events(), &info).await;
+            self.watch(i, &info).await;
         }
         *guard = Some(running);
         tracing::info!("connected ({})", info.mode);
@@ -359,9 +369,20 @@ impl Controller {
     pub async fn sync_journal(&self) {
         let guard = self.running.lock().await;
         match guard.as_ref().and_then(|r| Some((r.instance.as_ref()?, &r.info))) {
-            Some((i, info)) if self.journal.enabled() => self.journal.attach(i.events(), info).await,
-            _ => self.journal.detach().await,
+            Some((i, info)) => {
+                // Resubscribes: the journal starts or finishes its report; the detector stays on.
+                self.journal.detach().await;
+                self.journal.attach(i.events(), info).await;
+            }
+            None => self.journal.detach().await,
         }
+    }
+
+    /// Starts reading the new engine's events: the health detector and, in
+    /// developer mode, the journal.
+    async fn watch(&self, instance: &Instance, info: &ConnectionInfo) {
+        self.health.begin(info, Some(instance.counters()));
+        self.journal.attach(instance.events(), info).await;
     }
 
     /// Mobile (Android): starts the engine on a TUN descriptor from the VPN service.
@@ -419,7 +440,7 @@ impl Controller {
             http_port: None,
             external: false,
         };
-        self.journal.attach(instance.events(), &info).await;
+        self.watch(&instance, &info).await;
         *guard = Some(Running {
             counters: Some(instance.counters()),
             instance: Some(instance),
@@ -503,6 +524,7 @@ impl Controller {
                 drop(r.routes);
             }
             self.journal.detach().await;
+            self.health.end();
             if let Some(i) = r.instance {
                 i.shutdown().await;
             }

@@ -4,7 +4,8 @@
 //! per VPN session: JSON Lines with secrets masked, in the user's folder or the
 //! app's own, the last N kept.
 //!
-//! Nothing runs while developer mode is off: the engine is not subscribed to.
+//! With developer mode off nothing is recorded; the engine stays subscribed only
+//! when a [`Tap`] (the server health detector) wants the same event stream.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -35,6 +36,10 @@ pub const REPORT_EXT: &str = ".jsonl";
 const OWNER_TTL: Duration = Duration::from_secs(30);
 /// Events taken from the engine in one go.
 const BATCH: usize = 1024;
+
+/// Gets every batch of engine events before the journal does, also with
+/// developer mode off. The engine has one subscriber, so others ride on it.
+pub type Tap = Arc<dyn Fn(&[Event]) + Send + Sync>;
 
 /// A connection whose owning application is asked for.
 #[derive(Clone, Debug, Serialize)]
@@ -139,6 +144,7 @@ pub struct Journal {
     owner: Mutex<Option<Arc<dyn OwnerLookup>>>,
     export: Mutex<Option<ExportHook>>,
     attached: tokio::sync::Mutex<Option<Attached>>,
+    tap: Mutex<Option<Tap>>,
 }
 
 /// `unbihex-report-YYYY-MM-DD-HHMMSS.jsonl` (UTC) for the Unix time `secs`,
@@ -223,7 +229,13 @@ impl Journal {
             owner: Mutex::new(None),
             export: Mutex::new(None),
             attached: tokio::sync::Mutex::new(None),
+            tap: Mutex::new(None),
         }
+    }
+
+    /// Sets who else reads the engine events (see [`Tap`]).
+    pub fn set_tap(&self, tap: Tap) {
+        *self.tap.lock() = Some(tap);
     }
 
     /// Replaces what the journal knows of the saved data.
@@ -265,7 +277,7 @@ impl Journal {
     /// Starts journaling a just-started engine, with a session report, when
     /// developer mode is on.
     pub async fn attach(self: &Arc<Self>, events: Arc<Events>, info: &ConnectionInfo) {
-        if !self.enabled() {
+        if !self.enabled() && self.tap.lock().is_none() {
             return;
         }
         let mut attached = self.attached.lock().await;
@@ -284,7 +296,9 @@ impl Journal {
             inner.apps.clear();
             inner.owners.clear();
         }
-        self.start_session(info);
+        if self.enabled() {
+            self.start_session(info);
+        }
         let this = self.clone();
         let task = tokio::spawn(async move { this.drain(rx).await });
         *attached = Some(Attached { events, task });
@@ -416,7 +430,13 @@ impl Journal {
                 break;
             }
             let events = std::mem::take(&mut batch);
-            self.ingest(events).await;
+            let tap = self.tap.lock().clone();
+            if let Some(tap) = tap {
+                tap(&events);
+            }
+            if self.enabled() {
+                self.ingest(events).await;
+            }
         }
         self.close_open("engine stopped");
         self.finish_session();
@@ -806,6 +826,26 @@ mod tests {
             .filter(|r| r["ev"] == "close" && r["conn"] == conn)
             .map(|r| r["reason"].as_str().unwrap_or_default().to_string())
             .collect()
+    }
+
+    /// The tap sees the events with developer mode off, and nothing is recorded.
+    #[tokio::test]
+    async fn tap_reads_events_with_developer_mode_off() {
+        let dir = std::env::temp_dir().join(format!("unbihex-journal-{}", uuid::Uuid::new_v4()));
+        let j = Arc::new(Journal::new(dir.clone()));
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let s = seen.clone();
+        j.set_tap(Arc::new(move |evs| {
+            s.fetch_add(evs.len(), std::sync::atomic::Ordering::SeqCst);
+        }));
+        let events = Arc::new(Events::default());
+        j.attach(events.clone(), &info()).await;
+        events.emit(open(1, 5000));
+        events.emit(close(1, 5000));
+        j.detach().await;
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(j.page(0).await.records.is_empty());
+        assert!(!dir.exists(), "no report without developer mode");
     }
 
     /// Connections still open when the engine stops (or is replaced) are closed in the

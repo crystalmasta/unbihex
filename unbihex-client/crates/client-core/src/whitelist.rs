@@ -468,6 +468,7 @@ impl Client {
     /// in front while it is on.
     pub async fn notification_text(&self) -> Option<String> {
         let server = self.current_server().await?;
+        let server = if self.controller.health.current().is_some() { format!("{server} · не отвечает") } else { server };
         Some(if self.data.read().whitelist.active { format!("Белые списки · {server}") } else { server })
     }
 

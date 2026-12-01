@@ -1134,6 +1134,12 @@ impl Client {
         self.controller.status().await
     }
 
+    /// Who hears about the server going down or answering again
+    /// ([`crate::health`]): the app redraws and, when `notify`, tells the user.
+    pub fn on_server_health(&self, listener: impl Fn(crate::health::HealthChange) + Send + Sync + 'static) {
+        self.controller.health.set_listener(Arc::new(listener));
+    }
+
     /// The server in use while connected ([`Status::current_server`]).
     pub async fn current_server(&self) -> Option<String> {
         self.status().await.current_server().map(str::to_owned)
