@@ -439,6 +439,16 @@ impl Dispatcher {
   but only if its address was unused for at least `max(300 s, 4 × dns.ttl)`: otherwise a client with the old address
   cached would reach another domain. If all addresses are fresh, the A query gets SERVFAIL.
 - A domain keeps the same IP while its pair lives. `lookup_ip(ip)` and `is_fake(ip)`; critical sections are short.
+- Carrying over between runs (apps keep fake IPs cached): `FakeIpPool::export()` returns (domain, IP, seconds since
+  last use) pairs, `import()` takes them into a new pool. Dropped: addresses outside the pool's range or reserved,
+  invalid names (empty, over 253 bytes, with spaces or control characters), pairs whose domain or address is already
+  taken; at most the pool's capacity is read; no panics. The pool hands out free addresses skipping those an import
+  took. `Instance::export_fakeip()`, `import_fakeip()`, `fakeip_range()`. The pool belongs to the fixed part of the
+  config (`dns`), so a hot reload (`Instance::reload`) does not rebuild it and the table survives.
+- On stop the client writes the table to `fakeip.json` in the profile directory (atomically, with the range and the
+  time of writing); on start it reads the file and **always deletes** it; the table is taken if the file is at most
+  10 minutes old and the range is the same. The file holds domains the user visited: it stays in the profile only
+  and is never logged.
 
 ### 8.2 DNS server inside the TUN (`dns_hijack: true`)
 
@@ -1055,7 +1065,10 @@ they are.
   config error. A member that cannot be built (its server name does not resolve) is left out with a warning when it
   belongs to a balancer; with no member left it is an error.
 - `strategy`: `fallback` (default), the first live member in order; `leastPing` (or `least_ping`), the live member
-  with the lowest delay of the last check; the current one stays unless another is faster by more than 50 ms. Members
+  with the lowest smoothed delay (EWMA of the checks, alpha 0.3; a failed check resets it). Hysteresis: a healthy
+  current member stays at least `MIN_DWELL` = 60 s (the first choice after start is not held), then gives way only
+  to one whose delay is at most 70 % of its own and lower by at least 50 ms. A failure of the current member, or
+  "slow" by the threshold (below), switches at once. Members
   not checked yet count as live and come after the measured ones; those known to be down come last (when none works,
   all are tried).
 - `latency_threshold_ms` (0, the default, turns it off): when the member the strategy picks shows a delay over the

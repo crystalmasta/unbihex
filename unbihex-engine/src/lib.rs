@@ -367,6 +367,24 @@ impl Instance {
         Ok(())
     }
 
+    /// The fake-IP table (SPEC §8.1), to carry over to the next run; empty
+    /// without a TUN. It survives a hot reload by itself (the pool is part of
+    /// the fixed DNS setup).
+    pub fn export_fakeip(&self) -> Vec<dns::fakeip::FakeIpEntry> {
+        self.reload_ctx.fakeip.as_ref().map(|p| p.export()).unwrap_or_default()
+    }
+
+    /// The fake-IP range of the running pool; `None` without a TUN.
+    pub fn fakeip_range(&self) -> Option<ipnet::Ipv4Net> {
+        self.reload_ctx.fakeip.as_ref().map(|p| p.net())
+    }
+
+    /// Restores a table saved by [`Instance::export_fakeip`]; returns how many
+    /// entries were taken (junk and out-of-range ones are dropped).
+    pub fn import_fakeip(&self, entries: &[dns::fakeip::FakeIpEntry]) -> usize {
+        self.reload_ctx.fakeip.as_ref().map_or(0, |p| p.import(entries))
+    }
+
     /// What the balancers (SPEC §11.16) know about their members, by tag.
     pub fn balancers(&self) -> Vec<outbound::balancer::BalancerState> {
         let mut out: Vec<_> = self.dispatcher.outbounds().iter().filter_map(|o| o.balancer()).collect();
