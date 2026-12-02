@@ -222,11 +222,11 @@ fn http_host(buf: &[u8]) -> Sniff {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A minimal ClientHello record for `name` (or without SNI).
-    fn client_hello(name: Option<&str>) -> Vec<u8> {
+    pub(crate) fn client_hello(name: Option<&str>) -> Vec<u8> {
         let mut exts = Vec::new();
         // An unrelated extension first (supported_versions).
         exts.extend_from_slice(&[0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);

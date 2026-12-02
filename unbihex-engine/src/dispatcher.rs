@@ -576,9 +576,22 @@ impl Dispatcher {
             return;
         };
         if let Err(e) = self.restore_fake_ip(&mut sess) {
-            tracing::debug!("{} tcp {}: {e}", sess.inbound_tag, sess.target);
-            self.trace_close(trace, &sess, &note, (0, 0), "dns", Some(e.to_string()));
-            return;
+            // An app may keep a fake IP from an earlier run longer than the table lives:
+            // the name it sends in TLS SNI / HTTP Host still says where it goes.
+            let name = if sniff {
+                let (name, stream) = crate::sniff::peek(inbound, sess.target.port).await;
+                inbound = stream;
+                name
+            } else {
+                None
+            };
+            let Some(name) = name else {
+                tracing::debug!("{} tcp {}: {e}", sess.inbound_tag, sess.target);
+                self.trace_close(trace, &sess, &note, (0, 0), "dns", Some(e.to_string()));
+                return;
+            };
+            tracing::debug!("{} tcp {}: {e}, sniffed {name}", sess.inbound_tag, sess.target);
+            sess.target.addr = Address::Domain(name);
         }
         if sniff && sess.target.addr.as_domain().is_none() {
             let (name, stream) = crate::sniff::peek(inbound, sess.target.port).await;
@@ -1211,6 +1224,59 @@ mod tests {
         assert_eq!(route("10.1.2.3:443").await.outbound.tag(), "direct");
         assert_eq!(route("127.0.0.1:443").await.outbound.tag(), "proxy");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A fake IP the table no longer knows (an app kept it from an earlier run): with
+    /// sniffing the name from the ClientHello becomes the target; without, a reset.
+    #[tokio::test]
+    async fn a_stale_fake_ip_is_routed_by_the_sniffed_name() {
+        use tokio::io::AsyncWriteExt;
+        let cfg = crate::config::Config::from_json(
+            r#"{"outbounds":[{"type":"direct","tag":"direct"},{"type":"block","tag":"block"}],
+               "route":{"rules":[{"domain_suffix":["stale.example"],"outbound":"block"}]}}"#,
+        )
+        .unwrap();
+        let resolver = Arc::new(Resolver::System);
+        let ctx = crate::outbound::OutboundContext {
+            sockets: Arc::default(),
+            resolver: resolver.clone(),
+            server_resolver: resolver,
+            fakeip: None,
+        };
+        let mut outbounds = Vec::new();
+        for o in &cfg.outbounds {
+            outbounds.push(crate::outbound::build_outbound(o, &ctx).await.unwrap());
+        }
+        let pool = Arc::new(FakeIpPool::new("198.18.0.0/15".parse().unwrap()));
+        let d = Dispatcher::new(Router::new(&cfg).unwrap(), outbounds, cfg.limits.clone(), Some(pool), Arc::default());
+        for sniff in [true, false] {
+            let mut rx = d.events().subscribe(16);
+            let (app, engine) = tokio::io::duplex(4096);
+            let (_, mut w) = tokio::io::split(app);
+            w.write_all(&crate::sniff::tests::client_hello(Some("cdn.stale.example"))).await.unwrap();
+            let s = sess("10.199.233.1:40000", "198.18.0.9:443", "tun-in");
+            let run = async {
+                if sniff {
+                    d.dispatch_tcp_sniffing(s, Box::new(engine)).await
+                } else {
+                    d.dispatch_tcp(s, Box::new(engine)).await
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), run).await.unwrap();
+            d.events().unsubscribe();
+            let mut close = None;
+            while let Some(ev) = rx.recv().await {
+                if let Event::Close(c) = ev {
+                    close = Some((c.reason, c.host.clone()));
+                }
+            }
+            let (reason, host) = close.expect("a close");
+            if sniff {
+                assert_eq!((reason, host.as_deref()), ("blocked", Some("cdn.stale.example")));
+            } else {
+                assert_eq!(reason, "dns");
+            }
+        }
     }
 
     #[test]

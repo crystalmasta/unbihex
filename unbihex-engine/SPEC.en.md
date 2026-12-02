@@ -449,7 +449,8 @@ impl Dispatcher {
   config (`dns`), so a hot reload (`Instance::reload`) does not rebuild it and the table survives.
 - On stop the client writes the table to `fakeip.json` in the profile directory (atomically, with the range and the
   time of writing); on start it reads the file and **always deletes** it; the table is taken if the file is at most
-  10 minutes old and the range is the same. The file holds domains the user visited: it stays in the profile only
+  24 hours old (apps keep an address in their own cache for an hour and more, whatever the TTL) and the range is
+  the same. The file holds domains the user visited: it stays in the profile only
   and is never logged.
 
 ### 8.2 DNS server inside the TUN (`dns_hijack: true`)
@@ -490,7 +491,10 @@ impl Dispatcher {
      remote DNS is asked only through the proxy.
   6. A malformed packet → FORMERR if the ID can be read, otherwise the packet is dropped.
 - When a TCP or UDP session from the TUN arrives at a fake IP, `Session.target` becomes `Domain(lookup_ip)` with the
-  same port. Without a mapping (it expired) TCP is reset and the UDP packet dropped, with a `debug` line.
+  same port. Without a mapping (it expired: an app keeps an address from an earlier run longer than the table lives),
+  TCP with `sniff` reads the first bytes (§10.3): the name from SNI / `Host` becomes the target (`Domain(name)`, same
+  port) and the session goes on as an ordinary domain one. No name, or `sniff` off: TCP is reset; the UDP packet is
+  dropped; a `debug` line.
 
 ### 8.3 Upstream DNS client and resolvers
 
