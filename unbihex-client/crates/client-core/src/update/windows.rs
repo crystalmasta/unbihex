@@ -1,9 +1,11 @@
 //! Windows x64: installs a verified release after the app has exited, and starts it
 //! again. The file is checked against `SHA256SUMS.txt` by [`super::download`], kept in a
 //! fresh folder of the profile, and checked once more by the helper (a read handle is held
-//! from that check until the install is done). The helper is a fixed PowerShell script
-//! passed as `-EncodedCommand`; everything it needs goes through environment variables,
-//! nothing is pasted into the script or the command line. For a setup the helper does not
+//! from that check until the install is done). The helper is a fixed PowerShell script: the
+//! command line carries only a short fixed loader (`-EncodedCommand`), the script itself goes
+//! in an environment variable (a command line is limited to 32 767 characters and the
+//! encoded script alone is longer); everything else it needs goes through environment
+//! variables too, nothing is pasted into the script or the command line. For a setup the helper does not
 //! elevate the downloaded file: it starts the system PowerShell elevated with a fixed script
 //! that copies the setup into a new folder only Administrators and SYSTEM can write, hashes
 //! the copy and runs it from there.
@@ -18,6 +20,17 @@ use crate::error::{ClientError, Result};
 /// Where the helper leaves the reason when the install failed; the next start shows it once.
 const ERROR_FILE: &str = "update-error.txt";
 const SCRIPT: &str = include_str!("windows-update.ps1");
+/// Reads the script from `UNBIHEX_UPDATE_SCRIPT` (base64 of UTF-8), drops the variable so
+/// the elevated stage does not inherit it, defines the functions and runs the update.
+const LOADER: &str = "$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:UNBIHEX_UPDATE_SCRIPT)); Remove-Item Env:UNBIHEX_UPDATE_SCRIPT; . ([ScriptBlock]::Create($s)); Invoke-UnbihexUpdate";
+/// A command line may not be longer than this (`CreateProcessW`).
+const MAX_COMMAND_LINE: usize = 32_767;
+
+/// `-EncodedCommand` takes base64 of UTF-16LE.
+fn encode_command(script: &str) -> String {
+    base64::engine::general_purpose::STANDARD
+        .encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+}
 
 /// How this copy was installed: by the setup program (registered in `HKLM`), or
 /// unpacked from the portable archive. A developer build is neither.
@@ -92,12 +105,11 @@ impl Staged {
     /// Starts the helper. It waits for this process to exit, then installs and
     /// restarts the app; on failure it restarts the old one and leaves a note.
     pub fn launch(self, profile: &Path) -> Result<()> {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(
-            format!("{SCRIPT}\nInvoke-UnbihexUpdate\n")
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
+        let encoded = encode_command(LOADER);
+        let script = base64::engine::general_purpose::STANDARD.encode(SCRIPT);
+        if script.len() >= MAX_COMMAND_LINE {
+            return Err(ClientError::Update("помощник обновления слишком велик".into()));
+        }
         let exe = std::env::current_exe().map_err(|e| ClientError::Update(e.to_string()))?;
         let mode = match self.package {
             Package::WindowsSetup => "setup",
@@ -114,6 +126,7 @@ impl Staged {
                 "-EncodedCommand",
                 &encoded,
             ])
+            .env("UNBIHEX_UPDATE_SCRIPT", script)
             .env("UNBIHEX_UPDATE_PID", std::process::id().to_string())
             .env("UNBIHEX_UPDATE_MODE", mode)
             .env("UNBIHEX_UPDATE_EXE", exe)
@@ -152,6 +165,29 @@ mod tests {
         let s = hex(&d);
         assert_eq!(s.len(), 64);
         assert!(s.starts_with("AB") && s.ends_with("01"));
+    }
+
+    /// The whole script encoded on the command line was longer than `CreateProcessW` takes
+    /// (os error 206 in 0.2.13 and 0.2.14): only the loader goes there now.
+    #[test]
+    fn the_command_line_fits_and_the_script_goes_in_the_environment() {
+        let line = format!("-NoLogo -NoProfile -NonInteractive -EncodedCommand {}", encode_command(LOADER));
+        assert!(line.len() < 2_048, "{}", line.len());
+        assert!(encode_command(&format!("{SCRIPT}\nInvoke-UnbihexUpdate\n")).len() > MAX_COMMAND_LINE);
+        // One environment variable may hold up to 32 767 characters as well.
+        assert!(base64::engine::general_purpose::STANDARD.encode(SCRIPT).len() < MAX_COMMAND_LINE);
+    }
+
+    /// The loader really defines the functions from the variable and drops the variable.
+    #[test]
+    fn the_loader_runs_the_script_from_the_environment() {
+        let probe = "function Invoke-UnbihexUpdate { if (Test-Path Env:UNBIHEX_UPDATE_SCRIPT) { 'leak' } else { 'loaded' } }";
+        let out = std::process::Command::new(crate::platform::system_program("powershell").unwrap())
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encode_command(LOADER)])
+            .env("UNBIHEX_UPDATE_SCRIPT", base64::engine::general_purpose::STANDARD.encode(probe))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "loaded", "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
