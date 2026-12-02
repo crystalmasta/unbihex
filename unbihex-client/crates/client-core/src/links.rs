@@ -262,17 +262,29 @@ fn split_host_port(s: &str) -> (String, u16) {
 /// link cannot carry (the engine ignores unknown link parameters).
 pub(crate) const JSON_OPTIONS_DROPPED: &str = "unsupported-json-options";
 
-fn json_options_dropped(link: &str) -> bool {
+/// Names (never values) of the profile fields the link cannot carry, in order.
+fn json_options_dropped(link: &str) -> Vec<String> {
     let query = link.split_once('?').map_or("", |(_, q)| q);
     let query = query.split_once('#').map_or(query, |(q, _)| q);
-    url::form_urlencoded::parse(query.as_bytes()).any(|(k, _)| k == JSON_OPTIONS_DROPPED)
+    let mut names: Vec<String> = Vec::new();
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if k == JSON_OPTIONS_DROPPED && !names.iter().any(|n| *n == v) {
+            names.push(v.into_owned());
+        }
+    }
+    names
 }
 
 /// Why the engine cannot use `link`, in Russian; `None` when it can.
 fn support_problem(link: &str, scheme: &str) -> Option<String> {
     match scheme {
-        "hysteria2" | "hy2" if json_options_dropped(link) => {
-            Some("в профиле есть настройки Hysteria 2, которых клиент пока не поддерживает".into())
+        "hysteria2" | "hy2" if !json_options_dropped(link).is_empty() => {
+            let names = json_options_dropped(link);
+            let shown = names.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+            let more = if names.len() > 8 { ", …" } else { "" };
+            Some(format!(
+                "в профиле есть настройки Hysteria 2, которых клиент пока не поддерживает: {shown}{more}"
+            ))
         }
         "vless" | "vmess" | "trojan" | "ss" | "hysteria2" | "hy2" | "tt" | "naive+https" | "naive+quic" => match unbihex_engine::link::parse_link(link, "proxy") {
             Ok(OutboundConfig::Vless(v)) if v.is_plaintext() => {
@@ -321,6 +333,10 @@ pub fn explain_engine_error(msg: &str) -> String {
         } else {
             "Vision работает только поверх TCP, не WebSocket/HTTPUpgrade".into()
         };
+    }
+    if let Some(at) = m.find("tls fingerprint ") {
+        let name = msg[at + "tls fingerprint ".len()..].trim().trim_matches('"');
+        return format!("неизвестный отпечаток TLS «{name}»");
     }
     if m.contains("pbk") || m.contains("public_key") || m.contains("short_id") {
         "неверные параметры REALITY (pbk/sid)".into()
@@ -668,6 +684,14 @@ mod tests {
         let s = parse_server("socks5://10.0.0.2:1080").unwrap();
         assert_eq!(s.name, "10.0.0.2:1080");
         assert!(outbound_json(&s).unwrap().get("username").is_none());
+    }
+
+    #[test]
+    fn unknown_tls_fingerprint_is_explained_in_russian() {
+        let s = parse_server("vless://b831381d-6324-4d53-ad4f-8cda48b30811@h.example:443?security=tls&fp=hellocustom&type=tcp#x").unwrap();
+        assert_eq!(s.unsupported.as_deref(), Some("неизвестный отпечаток TLS «hellocustom»"));
+        let s = parse_server("vless://b831381d-6324-4d53-ad4f-8cda48b30811@h.example:443?security=tls&fp=hellofirefox_120&type=tcp#x").unwrap();
+        assert!(s.is_supported(), "{:?}", s.unsupported);
     }
 
     #[test]

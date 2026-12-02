@@ -270,9 +270,48 @@ fn invalid_alpn(value: &Value) -> bool {
     }
 }
 
-fn mark_unsupported(params: &mut Vec<(&'static str, String)>, condition: bool) {
+/// Records one dropped option by name (never by value: values hold secrets).
+fn mark_unsupported(params: &mut Vec<(&'static str, String)>, name: &str, condition: bool) {
     if condition {
-        params.push((crate::links::JSON_OPTIONS_DROPPED, "1".into()));
+        let name: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '[' | ']' | '|'))
+            .take(80)
+            .collect();
+        let name = if name.is_empty() { "?".to_string() } else { name };
+        params.push((crate::links::JSON_OPTIONS_DROPPED, name));
+    }
+}
+
+/// Marks every field of `value` outside `allowed` as dropped, as `prefix.field`.
+fn mark_unknown(
+    params: &mut Vec<(&'static str, String)>,
+    value: &Value,
+    allowed: &[&str],
+    prefix: &str,
+) {
+    if value.is_null() {
+        return;
+    }
+    let Some(o) = value.as_object() else {
+        return mark_unsupported(params, prefix, true);
+    };
+    for k in o.keys().filter(|k| !allowed.contains(&k.as_str())) {
+        let name = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+        mark_unsupported(params, &name, true);
+    }
+}
+
+/// `100`, `"100"` or `"100 mbps"` as megabits per second; anything else is not carried.
+fn mbps_of(v: &Value) -> Option<u64> {
+    match v {
+        Value::Number(n) => n.as_u64().filter(|n| *n > 0),
+        Value::String(s) => {
+            let t = s.trim().to_ascii_lowercase();
+            let t = t.strip_suffix("mbps").unwrap_or(&t).trim();
+            t.parse::<u64>().ok().filter(|n| *n > 0)
+        }
+        _ => None,
     }
 }
 
@@ -334,41 +373,68 @@ fn xray_outbound(ob: &Value, name: &str) -> Option<String> {
             let valid_stream = str_of(&stream, "network") == "hysteria"
                 && str_of(&stream, "security") == "tls"
                 && h.get("version").and_then(Value::as_u64) == Some(2);
+            mark_unsupported(&mut params, "streamSettings.network|security|version", !valid_stream);
+            mark_unknown(&mut params, ob, &["protocol", "tag", "settings", "streamSettings"], "");
+            mark_unknown(&mut params, &settings, &["address", "port", "version"], "settings");
+            mark_unknown(
+                &mut params,
+                &stream,
+                &["network", "security", "tlsSettings", "hysteriaSettings", "finalmask"],
+                "streamSettings",
+            );
+            // Tuning the engine does without (QUIC's own congestion control and
+            // timeouts work instead): accepted and ignored, like `upmbps` in links.
+            mark_unknown(
+                &mut params,
+                &h,
+                &[
+                    "version",
+                    "auth",
+                    "udpIdleTimeout",
+                    "up",
+                    "down",
+                    "congestion",
+                    "initStreamReceiveWindow",
+                    "maxStreamReceiveWindow",
+                    "initConnectionReceiveWindow",
+                    "maxConnectionReceiveWindow",
+                    "maxIdleTimeout",
+                    "keepAlivePeriod",
+                    "disablePathMTUDiscovery",
+                ],
+                "streamSettings.hysteriaSettings",
+            );
+            for (source, query) in [("up", "upmbps"), ("down", "downmbps")] {
+                if let Some(n) = h.get(source).and_then(mbps_of) {
+                    params.push((query, n.to_string()));
+                }
+            }
+            mark_unknown(
+                &mut params,
+                &t,
+                &["serverName", "alpn", "allowInsecure", "fingerprint", "pinnedPeerCertSha256"],
+                "streamSettings.tlsSettings",
+            );
             mark_unsupported(
                 &mut params,
-                !valid_stream
-                    || unknown_fields(ob, &["protocol", "tag", "settings", "streamSettings"])
-                    || unknown_fields(&settings, &["address", "port", "version"])
-                    || unknown_fields(
-                        &stream,
-                        &[
-                            "network",
-                            "security",
-                            "tlsSettings",
-                            "hysteriaSettings",
-                            "finalmask",
-                        ],
-                    )
-                    || unknown_fields(&h, &["version", "auth", "udpIdleTimeout"])
-                    || unknown_fields(
-                        &t,
-                        &[
-                            "serverName",
-                            "alpn",
-                            "allowInsecure",
-                            "fingerprint",
-                            "pinnedPeerCertSha256",
-                        ],
-                    )
-                    || invalid_string(&t, "serverName")
-                    || invalid_string(&t, "fingerprint")
-                    || invalid_alpn(&t),
+                "streamSettings.tlsSettings.serverName",
+                invalid_string(&t, "serverName"),
             );
+            mark_unsupported(
+                &mut params,
+                "streamSettings.tlsSettings.fingerprint",
+                invalid_string(&t, "fingerprint"),
+            );
+            mark_unsupported(&mut params, "streamSettings.tlsSettings.alpn", invalid_alpn(&t));
             if let Some(pins) = t.get("pinnedPeerCertSha256").filter(|p| !p.is_null()) {
                 // Xray pins can establish trust (including a CA), whereas
                 // native pins only narrow WebPKI trust to a leaf certificate.
                 // Do not translate different policies or discard an empty pin.
-                mark_unsupported(&mut params, !pins.as_array().is_some_and(|a| a.is_empty()));
+                mark_unsupported(
+                    &mut params,
+                    "streamSettings.tlsSettings.pinnedPeerCertSha256",
+                    !pins.as_array().is_some_and(|a| a.is_empty()),
+                );
             }
             if let Some(m) = stream.get("finalmask").filter(|v| !v.is_null()) {
                 let udp = m.get("udp").and_then(Value::as_array);
@@ -378,21 +444,28 @@ fn xray_outbound(ob: &Value, name: &str) -> Option<String> {
                         let settings = a[0].get("settings").cloned().unwrap_or(Value::Null);
                         params.push(("obfs", "salamander".into()));
                         params.push(("obfs-password", str_of(&settings, "password").into()));
-                        mark_unsupported(
+                        mark_unknown(
                             &mut params,
-                            unknown_fields(&a[0], &["type", "settings"])
-                                || unknown_fields(&settings, &["password"]),
+                            &a[0],
+                            &["type", "settings"],
+                            "streamSettings.finalmask.udp",
+                        );
+                        mark_unknown(
+                            &mut params,
+                            &settings,
+                            &["password"],
+                            "streamSettings.finalmask.udp.settings",
                         );
                     }
                     None if m.as_object().is_some_and(|o| o.is_empty()) => {}
-                    _ => mark_unsupported(&mut params, true),
+                    _ => mark_unsupported(&mut params, "streamSettings.finalmask.udp", true),
                 }
+                mark_unknown(&mut params, m, &["udp", "tcp"], "streamSettings.finalmask");
                 mark_unsupported(
                     &mut params,
-                    unknown_fields(m, &["udp", "tcp"])
-                        || m.get("tcp").is_some_and(|v| {
-                            !v.is_null() && !v.as_array().is_some_and(|a| a.is_empty())
-                        }),
+                    "streamSettings.finalmask.tcp",
+                    m.get("tcp")
+                        .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(|a| a.is_empty())),
                 );
             }
             Some(hysteria2_link(
@@ -821,37 +894,38 @@ fn sing_box_outbound(ob: &Value) -> Option<String> {
                 ("alpn", join_alpn(tls.get("alpn"))),
                 ("insecure", json_bool_flag(tls.get("insecure"))),
             ];
+            mark_unknown(
+                &mut params,
+                ob,
+                &[
+                    "type",
+                    "tag",
+                    "server",
+                    "server_port",
+                    "password",
+                    "tls",
+                    "obfs",
+                    "up_mbps",
+                    "down_mbps",
+                    "server_ports",
+                    "hop_interval",
+                ],
+                "",
+            );
+            mark_unknown(&mut params, &tls, &["enabled", "server_name", "alpn", "insecure"], "tls");
             mark_unsupported(
                 &mut params,
-                unknown_fields(
-                    ob,
-                    &[
-                        "type",
-                        "tag",
-                        "server",
-                        "server_port",
-                        "password",
-                        "tls",
-                        "obfs",
-                        "up_mbps",
-                        "down_mbps",
-                        "server_ports",
-                        "hop_interval",
-                    ],
-                ) || unknown_fields(&tls, &["enabled", "server_name", "alpn", "insecure"])
-                    || tls.get("enabled").is_some_and(|v| v != &Value::Bool(true))
-                    || invalid_string(&tls, "server_name")
-                    || invalid_alpn(&tls),
+                "tls.enabled",
+                tls.get("enabled").is_some_and(|v| v != &Value::Bool(true)),
             );
+            mark_unsupported(&mut params, "tls.server_name", invalid_string(&tls, "server_name"));
+            mark_unsupported(&mut params, "tls.alpn", invalid_alpn(&tls));
             if let Some(o) = ob.get("obfs").filter(|o| !o.is_null()) {
                 params.push(("obfs", str_of(o, "type").into()));
                 params.push(("obfs-password", str_of(o, "password").into()));
-                mark_unsupported(
-                    &mut params,
-                    unknown_fields(o, &["type", "password"])
-                        || invalid_string(o, "type")
-                        || invalid_string(o, "password"),
-                );
+                mark_unknown(&mut params, o, &["type", "password"], "obfs");
+                mark_unsupported(&mut params, "obfs.type", invalid_string(o, "type"));
+                mark_unsupported(&mut params, "obfs.password", invalid_string(o, "password"));
             }
             for (source, query) in [("up_mbps", "upmbps"), ("down_mbps", "downmbps")] {
                 if let Some(v) = ob
@@ -861,11 +935,9 @@ fn sing_box_outbound(ob: &Value) -> Option<String> {
                     params.push((query, v.to_string()));
                 }
             }
-            mark_unsupported(
-                &mut params,
-                ob.get("server_ports").is_some_and(|v| !v.is_null())
-                    || ob.get("hop_interval").is_some_and(|v| !v.is_null()),
-            );
+            for key in ["server_ports", "hop_interval"] {
+                mark_unsupported(&mut params, key, ob.get(key).is_some_and(|v| !v.is_null()));
+            }
             Some(hysteria2_link(
                 str_of(ob, "password"),
                 host,
@@ -1102,6 +1174,51 @@ mod tests {
                 "silently dropped {key}"
             );
         }
+    }
+
+    #[test]
+    fn hysteria2_diagnostics_name_fields_without_values() {
+        let secret = "s3cr3t-value-9f2";
+        let xray = json!({"protocol":"hysteria","tag":"HY2",
+            "settings":{"address":"198.51.100.10","port":443,"version":2},
+            "streamSettings":{"network":"hysteria","security":"tls",
+                "hysteriaSettings":{"version":2,"auth":"user:password",
+                    "udphop":{"ports":secret,"interval":secret}},
+                "tlsSettings":{"serverName":"hy.example","pinnedPeerCertSha256":[secret]}}});
+        let link = links_from_json(&json!({"outbounds":[xray]}).to_string()).unwrap().remove(0);
+        let why = parse_server(&link).unwrap().unsupported.unwrap();
+        assert!(why.starts_with("в профиле есть настройки Hysteria 2, которых клиент пока не поддерживает: "));
+        assert!(why.contains("streamSettings.hysteriaSettings.udphop"), "{why}");
+        assert!(why.contains("streamSettings.tlsSettings.pinnedPeerCertSha256"), "{why}");
+        assert!(!why.contains(secret), "{why}");
+
+        let sb = json!({"type":"hysteria2","tag":"HY2","server":"h.example","server_port":443,
+            "password":"pw","server_ports":[secret],"hop_interval":secret,"tls":{"enabled":true}});
+        let link = links_from_json(&json!({"outbounds":[sb]}).to_string()).unwrap().remove(0);
+        let why = parse_server(&link).unwrap().unsupported.unwrap();
+        assert!(why.contains("server_ports, hop_interval"), "{why}");
+        assert!(!why.contains(secret), "{why}");
+    }
+
+    #[test]
+    fn xray_hysteria2_carries_harmless_tuning() {
+        let outbound = json!({"protocol":"hysteria","tag":"HY2",
+            "settings":{"address":"198.51.100.10","port":443,"version":2},
+            "streamSettings":{"network":"hysteria","security":"tls",
+                "hysteriaSettings":{"version":2,"auth":"user:password","udpIdleTimeout":60,
+                    "up":"50 mbps","down":200,"congestion":"bbr","maxIdleTimeout":30,
+                    "keepAlivePeriod":10,"disablePathMTUDiscovery":false},
+                "tlsSettings":{"serverName":"hy.example","alpn":["h3"]}}});
+        let link = links_from_json(&json!({"outbounds":[outbound]}).to_string())
+            .unwrap()
+            .remove(0);
+        let s = parse_server(&link).unwrap();
+        assert!(s.is_supported(), "{:?}", s.unsupported);
+        assert!(link.contains("upmbps=50") && link.contains("downmbps=200"), "{link}");
+        assert!(matches!(
+            unbihex_engine::link::parse_link(&link, "proxy").unwrap(),
+            OutboundConfig::Hysteria2(_)
+        ));
     }
 
     #[test]
