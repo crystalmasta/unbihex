@@ -708,7 +708,12 @@ atyp:    0x01 = IPv4 (4 B), 0x02 = домен (1 B длина + байты), 0x0
   DPI блокирует по нему. Патч `vendor/rustls` отдаёт закодированный ClientHello до хеширования и отправки; ядро
   пересобирает его по профилю браузера (`outbound/fingerprint.rs`, таблица `Profile` по пресетам uTLS, на которых
   работает Xray): `chrome` (по умолчанию), `firefox`, `safari`, `ios`, `android`, `edge`, `360`, `qq`, `random`,
-  `randomized`; другое имя — `Unsupported`, `none` (или `rustls`) — родной ClientHello rustls. `random` — как у Xray,
+  `randomized`; другое имя — `Unsupported`, `none` (или `rustls`) — родной ClientHello rustls. Имена uTLS/Xray
+  принимаются по семейству, регистр не важен, версия в имени точно не эмулируется (отдаётся наш пресет семейства):
+  `hellochrome_*` → `chrome`, `hellofirefox_*` → `firefox`, `hellosafari_*` → `safari`, `helloios_*` → `ios`,
+  `helloandroid_*` → `android`, `helloedge_*` → `edge`, `hello360_*` → `360`, `helloqq_*` → `qq`,
+  `hellorandomized`, `hellorandomizedalpn`, `hellorandomizednoalpn`, `randomizednoalpn` → `randomized`,
+  `hellogolang` → как `none`; `hellocustom` и `unsafe` — `Unsupported`. `random` — как у Xray,
   один настоящий пресет, выбранный случайно при запуске процесса (из `chrome`, `firefox`, `safari` — у них есть
   X25519MLKEM768, без которого не пускает REALITY); `randomized` перемешивает списки на каждое соединение. Chrome:
   GREASE в шифрах, группах, версиях и расширениях; набор шифров BoringSSL; перемешанные на каждое соединение расширения между

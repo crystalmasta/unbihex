@@ -80,8 +80,47 @@ impl Fingerprint {
             Some("qq") => Ok(Some(Fingerprint::Qq)),
             Some("random") => Ok(Some(random_preset())),
             Some("randomized") => Ok(Some(Fingerprint::Randomized)),
-            Some("") | Some("none") | Some("rustls") => Ok(None),
-            Some(other) => Err(Error::Unsupported(format!("tls fingerprint {other:?}"))),
+            Some("") | Some("none") | Some("rustls") | Some("hellogolang") => Ok(None),
+            Some("randomizednoalpn") => Ok(Some(Fingerprint::Randomized)),
+            Some(other) => Self::from_utls_name(other),
+        }
+    }
+
+    /// uTLS / Xray names (`hellochrome_120`, `hellofirefox_auto`, ...): the family picks
+    /// our nearest preset, the version is not emulated exactly. `hellocustom` and
+    /// `unsafe` need a hand-written spec and stay errors.
+    fn from_utls_name(name: &str) -> Result<Option<Fingerprint>> {
+        let unsupported = || Error::Unsupported(format!("tls fingerprint {name:?}"));
+        let Some(rest) = name.strip_prefix("hello") else {
+            return Err(unsupported());
+        };
+        if rest.starts_with("randomized") {
+            return match rest {
+                "randomized" | "randomizedalpn" | "randomizednoalpn" => {
+                    Ok(Some(Fingerprint::Randomized))
+                }
+                _ => Err(unsupported()),
+            };
+        }
+        let (family, version) = rest.split_once('_').unwrap_or((rest, ""));
+        let fp = match family {
+            "chrome" => Fingerprint::Chrome,
+            "firefox" => Fingerprint::Firefox,
+            "safari" => Fingerprint::Safari,
+            "ios" => Fingerprint::Ios,
+            "android" => Fingerprint::Android,
+            "edge" => Fingerprint::Edge,
+            "360" => Fingerprint::Browser360,
+            "qq" => Fingerprint::Qq,
+            _ => return Err(unsupported()),
+        };
+        let sane = version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if sane {
+            Ok(Some(fp))
+        } else {
+            Err(unsupported())
         }
     }
 
@@ -1310,6 +1349,38 @@ mod tests {
             Fingerprint::from_name(None).unwrap(),
             Some(Fingerprint::Chrome)
         );
+        let utls = [
+            ("hellochrome_auto", Fingerprint::Chrome),
+            ("HelloChrome_120", Fingerprint::Chrome),
+            ("hellochrome_120_pq", Fingerprint::Chrome),
+            ("hellochrome_106_shuffle", Fingerprint::Chrome),
+            ("hellofirefox_120", Fingerprint::Firefox),
+            ("hellofirefox_auto", Fingerprint::Firefox),
+            ("hellofirefox_55", Fingerprint::Firefox),
+            ("hellosafari_auto", Fingerprint::Safari),
+            ("hellosafari_16_0", Fingerprint::Safari),
+            ("helloios_14", Fingerprint::Ios),
+            ("helloios_auto", Fingerprint::Ios),
+            ("helloandroid_11_okhttp", Fingerprint::Android),
+            ("helloedge_85", Fingerprint::Edge),
+            ("helloedge_auto", Fingerprint::Edge),
+            ("hello360_11_0", Fingerprint::Browser360),
+            ("helloqq_auto", Fingerprint::Qq),
+            ("hellorandomized", Fingerprint::Randomized),
+            ("hellorandomizedalpn", Fingerprint::Randomized),
+            ("hellorandomizednoalpn", Fingerprint::Randomized),
+            ("randomizednoalpn", Fingerprint::Randomized),
+        ];
+        for (name, fp) in utls {
+            assert_eq!(Fingerprint::from_name(Some(name)).unwrap(), Some(fp), "{name}");
+        }
+        assert_eq!(Fingerprint::from_name(Some("HelloGolang")).unwrap(), None);
+        for name in ["hellocustom", "unsafe", "hellochrome_1 2", "hellounknown_1", "hello"] {
+            assert!(
+                matches!(Fingerprint::from_name(Some(name)), Err(Error::Unsupported(_))),
+                "{name}"
+            );
+        }
         for name in ["firefox_999", "tor", "safari_16", "chrome_155"] {
             assert!(
                 matches!(Fingerprint::from_name(Some(name)), Err(Error::Unsupported(_))),

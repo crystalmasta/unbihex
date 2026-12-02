@@ -729,7 +729,12 @@ atyp:    0x01 = IPv4 (4 B), 0x02 = domain (1 B length + bytes), 0x03 = IPv6 (16 
   (JA3/JA4), and DPI blocks by it. The `vendor/rustls` patch hands the encoded ClientHello over before it is hashed and
   sent; the engine rebuilds it from a browser profile (`outbound/fingerprint.rs`, a `Profile` table after the uTLS
   presets Xray runs on): `chrome` (the default), `firefox`, `safari`, `ios`, `android`, `edge`, `360`, `qq`, `random`,
-  `randomized`; another name is `Unsupported`, `none` (or `rustls`) sends rustls's own ClientHello. `random` is, as in
+  `randomized`; another name is `Unsupported`, `none` (or `rustls`) sends rustls's own ClientHello. uTLS/Xray names are
+  accepted by family, case-insensitively; the version in the name is not emulated exactly (our preset of that family is
+  sent): `hellochrome_*` -> `chrome`, `hellofirefox_*` -> `firefox`, `hellosafari_*` -> `safari`, `helloios_*` -> `ios`,
+  `helloandroid_*` -> `android`, `helloedge_*` -> `edge`, `hello360_*` -> `360`, `helloqq_*` -> `qq`,
+  `hellorandomized`, `hellorandomizedalpn`, `hellorandomizednoalpn`, `randomizednoalpn` -> `randomized`,
+  `hellogolang` -> same as `none`; `hellocustom` and `unsafe` are `Unsupported`. `random` is, as in
   Xray, one real preset drawn at random when the process starts (from `chrome`, `firefox`, `safari`, which carry the
   X25519MLKEM768 share REALITY requires); `randomized` reshuffles its lists for every connection. Chrome: GREASE in
   ciphers, groups, versions and extensions; BoringSSL's cipher suites; extensions shuffled per connection between a
