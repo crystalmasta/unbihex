@@ -179,6 +179,12 @@ The full plan is in `ROADMAP.en.md`. This file lists what is done and what comes
   any subscriptions; the marks survive subscription updates.
 - Links and JSON subscriptions: `fm` (Xray's finalmask) fragments the TLS ClientHello, as in Xray 26.10.31.
 
+## 02.12 — client 0.2.15, engine 0.1.13
+- Ping is plain HTTP again by default: `http://www.gstatic.com/generate_204` (HTTPS in 0.2.14 added a handshake to every measurement); the old default moves by itself, a chosen address stays.
+- Fake IP: a connection to an address the table no longer has (an app keeps it from an earlier run) goes on by its SNI/Host name instead of a reset; the table survives a VPN restart for up to 24 hours.
+- Android journal: the app owning a connection is asked from the VPN service directly (JNI), also without the app's window; when the system does not answer, the reason goes into the journal.
+- uTLS/Xray fingerprint names (`hellofirefox_120`, `hellochrome_auto`, …) are accepted by family; Hysteria 2 from JSON: harmless fields (speed, congestion, timeouts, windows) are accepted, unsupported ones are named.
+
 ## 02.12 — client 0.2.14, engine 0.1.12
 - Chains (#78): the Chains screen gets a server pool by template, search, sorting by ping on request, "ping all steps" and "pick automatically" (a random one of the five fastest working servers per hop; it only fills the form).
 - Rule databases (#80): per-category `.srs` instead of `geosite.dat`/`geoip.dat` (disk and update traffic ~108 MB → ~1 MB, load peak for `ru-blocked` ~40 → ~8 MB); `.dat` only as a fallback; no GitHub API. Reading `.dat` no longer loads unused categories into memory.

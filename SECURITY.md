@@ -10,9 +10,9 @@
 
 | Компонент | Версия |
 |---|---|
-| Клиент Unbihex (Windows, Android, `unbihex-cli`) | 0.2.x (последняя 0.2.14) |
+| Клиент Unbihex (Windows, Android, `unbihex-cli`) | 0.2.x (последняя 0.2.15) |
 | Неофициальная сборка для macOS | не поддерживается |
-| Ядро `unbihex-engine` | 0.1.x (последняя 0.1.12) |
+| Ядро `unbihex-engine` | 0.1.x (последняя 0.1.13) |
 | `test_server` | не поддерживается: только для тестов |
 
 Более старые версии не исправляются: обновитесь до последнего [релиза](https://github.com/crystalmasta/unbihex/releases/latest).
@@ -37,9 +37,9 @@ Security fixes are released for the latest versions:
 
 | Component | Version |
 |---|---|
-| Unbihex client (Windows, Android, `unbihex-cli`) | 0.2.x (latest 0.2.14) |
+| Unbihex client (Windows, Android, `unbihex-cli`) | 0.2.x (latest 0.2.15) |
 | Unofficial macOS build | not supported |
-| `unbihex-engine` | 0.1.x (latest 0.1.12) |
+| `unbihex-engine` | 0.1.x (latest 0.1.13) |
 | `test_server` | not supported: for tests only |
 
 Older versions are not patched: please update to the latest [release](https://github.com/crystalmasta/unbihex/releases/latest).
