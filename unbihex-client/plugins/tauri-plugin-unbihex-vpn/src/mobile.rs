@@ -103,20 +103,6 @@ impl<R: Runtime> UnbihexVpn<R> {
             .map_err(Into::into)
     }
 
-    /// Android (developer mode): the applications that own connections, one
-    /// name (or `None`) per item `{udp, src, dst}`.
-    #[cfg(target_os = "android")]
-    pub fn connection_owners(&self, items: &serde_json::Value) -> crate::Result<Vec<Option<String>>> {
-        #[derive(serde::Deserialize)]
-        struct Owners {
-            names: Vec<Option<String>>,
-        }
-        self.0
-            .run_mobile_plugin::<Owners>("connectionOwners", serde_json::json!({"items": items}))
-            .map(|o| o.names)
-            .map_err(Into::into)
-    }
-
     /// Android (developer mode): the system folder picker (Storage Access
     /// Framework); the chosen tree's URI with a persisted permission, `None`
     /// when cancelled.

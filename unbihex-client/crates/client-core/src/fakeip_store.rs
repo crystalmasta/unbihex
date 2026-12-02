@@ -14,8 +14,10 @@ use unbihex_engine::dns::fakeip::FakeIpEntry;
 
 /// File name in the profile directory.
 pub const FILE: &str = "fakeip.json";
-/// A table older than this is not restored.
-pub const MAX_AGE_SECS: u64 = 600;
+/// A table older than this is not restored. Apps keep a fake IP in their own cache
+/// for an hour and more whatever the TTL (WhatsApp, Yandex in the 0.2.14 journals,
+/// 30–70 minutes after the VPN was off), so a day.
+pub const MAX_AGE_SECS: u64 = 24 * 60 * 60;
 /// Larger files are junk.
 const MAX_FILE: u64 = 16 << 20;
 

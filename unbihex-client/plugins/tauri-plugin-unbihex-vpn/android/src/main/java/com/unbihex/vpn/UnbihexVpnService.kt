@@ -188,6 +188,13 @@ class UnbihexVpnService : VpnService() {
         lifecycle.isConnecting(value)
     }
 
+    /**
+     * Developer mode: the apps owning connections, for the native journal. In: a JSON
+     * array of `{udp, src, dst}`; out: `{names: [name | null], error: first problem | null}`.
+     * Only the app running the VPN may ask the system, so the service answers.
+     */
+    @Keep fun connectionOwnersFromNative(itemsJson: String): String = DevJournal.ownersJson(this, itemsJson)
+
     @Keep fun establishFromNative(value: Long, argsJson: String): IntArray {
         val args = JSONObject(argsJson)
         synchronized(lock) {

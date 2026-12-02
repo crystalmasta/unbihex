@@ -837,7 +837,7 @@ mod tests {
     fn the_probe_address_and_its_fallback_reach_the_balancer() {
         let g = group();
         let b = balancer_of(&build_config(&g, &group_settings(), &Geo::default(), Target::DesktopProxy).unwrap());
-        assert_eq!(b.probe_url, "https://www.gstatic.com/generate_204");
+        assert_eq!(b.probe_url, "http://www.gstatic.com/generate_204");
         assert_eq!(b.probe_url_fallback, None);
         let s = Settings {
             probe_url: "http://captive.apple.com/hotspot-detect.html".into(),
@@ -1102,6 +1102,21 @@ mod tests {
         assert_eq!(old.fragment_preset, FragmentPreset::Custom);
         assert!(serde_json::to_value(&old).unwrap().get("fragment").is_none());
         assert!(!old.migrate_fragment());
+        // 0.2.14 wrote the HTTPS default: it moves to HTTP once; a chosen probe stays.
+        let mut old: Settings =
+            serde_json::from_value(serde_json::json!({"probe_url": crate::ping::OLD_DEFAULT_PROBE_URL})).unwrap();
+        assert_eq!(old.probe_rev, 0);
+        assert!(old.migrate_probe());
+        assert_eq!(old.probe_url, crate::ping::DEFAULT_PROBE_URL);
+        assert!(!old.migrate_probe());
+        let mut chosen: Settings =
+            serde_json::from_value(serde_json::json!({"probe_url": "https://cp.cloudflare.com/generate_204"})).unwrap();
+        assert!(chosen.migrate_probe());
+        assert_eq!(chosen.probe_url, "https://cp.cloudflare.com/generate_204");
+        // Saved after the move: the user may pick HTTPS Google again and keep it.
+        let mut again = Settings { probe_url: crate::ping::OLD_DEFAULT_PROBE_URL.into(), ..Default::default() };
+        assert!(!again.migrate_probe());
+        assert_eq!(again.probe_url, crate::ping::OLD_DEFAULT_PROBE_URL);
         let bad = Settings {
             fragment_preset: FragmentPreset::Custom,
             fragment_length: "0-1".into(),

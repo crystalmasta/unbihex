@@ -300,6 +300,9 @@ impl PingMethod {
     }
 }
 
+/// Current [`Settings::probe_rev`].
+pub const PROBE_REV: u8 = 1;
+
 /// User settings.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -450,6 +453,11 @@ pub struct Settings {
     /// Tried when [`Settings::probe_url`] does not answer: a server that answers
     /// it is alive. Empty: none.
     pub probe_url_fallback: String,
+    /// Revision of the probe default the state was written with: 0 before 0.2.15
+    /// (HTTPS default, the TLS handshake inflated every ping), 1 since. Missing in
+    /// an old state means 0, not the current revision.
+    #[serde(default)]
+    pub probe_rev: u8,
     /// Developer mode, "Расширенные" tab: limits and tuning (applied only with the mode on).
     pub advanced: crate::advanced::Advanced,
     /// Developer mode: a JSON merge patch (RFC 7396) over the generated engine
@@ -544,6 +552,20 @@ impl Settings {
         Some(serde_json::json!({"length": length, "interval": interval, "sni_split": sni_split}))
     }
 
+    /// A state from before 0.2.15 with the old default probe (`https://`) gets the
+    /// new one (`http://`, same host): the old one added a TLS handshake to every ping.
+    /// A probe the user chose is kept. Returns whether anything changed.
+    pub fn migrate_probe(&mut self) -> bool {
+        if self.probe_rev >= PROBE_REV {
+            return false;
+        }
+        self.probe_rev = PROBE_REV;
+        if self.probe_url.trim() == crate::ping::OLD_DEFAULT_PROBE_URL {
+            self.probe_url = crate::ping::DEFAULT_PROBE_URL.into();
+        }
+        true
+    }
+
     /// A state from before 0.2.11 with the fragmentation switch on gets the `custom`
     /// preset with its ranges. Returns whether anything changed.
     pub fn migrate_fragment(&mut self) -> bool {
@@ -619,6 +641,7 @@ impl Default for Settings {
             max_chain: crate::chain::DEFAULT_MAX_CHAIN,
             probe_url: crate::ping::DEFAULT_PROBE_URL.into(),
             probe_url_fallback: String::new(),
+            probe_rev: PROBE_REV,
             advanced: crate::advanced::Advanced::default(),
             config_patch: String::new(),
         }

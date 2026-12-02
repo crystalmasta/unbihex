@@ -7,20 +7,11 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.system.OsConstants
-import app.tauri.annotation.InvokeArg
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
-
-/** One connection whose owning app is asked for (the journal's `OwnerQuery`). */
-@InvokeArg
-class OwnerItem {
-    var udp: Boolean = false
-    var src: String = ""
-    var dst: String? = null
-}
 
 /**
  * Developer mode: which app owns a connection, and connection reports copied
@@ -76,31 +67,63 @@ object DevJournal {
         }
     }
 
-    /** One app name (or null) per item. */
-    fun owners(context: Context, items: Array<OwnerItem>): JSONArray {
-        val pm = context.packageManager
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val proc = if (Build.VERSION.SDK_INT < 29) procUids() else null
-        val names = HashMap<Int, String?>()
-        val out = JSONArray()
-        for (item in items) {
-            val uid = try {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    val src = parse(item.src)
-                    val dst = parse(item.dst)
-                    val proto = if (item.udp) OsConstants.IPPROTO_UDP else OsConstants.IPPROTO_TCP
-                    if (src == null || dst == null || cm == null) -1 else cm.getConnectionOwnerUid(proto, src, dst)
-                } else {
-                    val port = parse(item.src)?.port
-                    if (port == null) -1 else proc?.get(item.udp to port) ?: -1
-                }
-            } catch (e: Exception) {
-                -1
+    /** One connection whose owning app is asked for (the journal's `OwnerQuery`). */
+    private class Item(val udp: Boolean, val src: String?, val dst: String?)
+
+    /**
+     * One app name (or null) per item of [itemsJson] (`[{udp, src, dst}]`), and the
+     * first problem met: `{names: [...], error: "..." | null}`. A lookup the system
+     * answers with "unknown" for every item is a problem too, so a report says why
+     * the names are missing.
+     */
+    fun ownersJson(context: Context, itemsJson: String): String {
+        val out = JSONObject()
+        val names = JSONArray()
+        var error: String? = null
+        try {
+            val list = JSONArray(itemsJson)
+            val items = (0 until list.length()).map { i ->
+                val o = list.getJSONObject(i)
+                Item(o.optBoolean("udp"), o.optString("src").ifEmpty { null },
+                    if (o.isNull("dst")) null else o.optString("dst").ifEmpty { null })
             }
-            val name = if (uid < 0) null else names.getOrPut(uid) { label(pm, uid) }
-            out.put(name ?: JSONObject.NULL)
+            val pm = context.packageManager
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val proc = if (Build.VERSION.SDK_INT < 29) procUids() else null
+            val labels = HashMap<Int, String?>()
+            var unknown = 0
+            for (item in items) {
+                val uid = try {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        val src = parse(item.src)
+                        val dst = parse(item.dst)
+                        val proto = if (item.udp) OsConstants.IPPROTO_UDP else OsConstants.IPPROTO_TCP
+                        when {
+                            cm == null -> { if (error == null) error = "нет ConnectivityManager"; -1 }
+                            src == null || dst == null -> -1
+                            else -> cm.getConnectionOwnerUid(proto, src, dst)
+                        }
+                    } else {
+                        val port = parse(item.src)?.port
+                        if (port == null) -1 else proc?.get(item.udp to port) ?: -1
+                    }
+                } catch (e: Exception) {
+                    if (error == null) error = "${e.javaClass.simpleName}: ${e.message}"
+                    -1
+                }
+                if (uid < 0) unknown++
+                val name = if (uid < 0) null else labels.getOrPut(uid) { label(pm, uid) }
+                names.put(name ?: JSONObject.NULL)
+            }
+            if (error == null && items.size >= 3 && unknown == items.size) {
+                error = "система не назвала владельца ни одного из ${items.size} соединений (Android ${Build.VERSION.SDK_INT})"
+            }
+        } catch (e: Exception) {
+            error = "${e.javaClass.simpleName}: ${e.message}"
         }
-        return out
+        out.put("names", names)
+        out.put("error", error ?: JSONObject.NULL)
+        return out.toString()
     }
 
     /**

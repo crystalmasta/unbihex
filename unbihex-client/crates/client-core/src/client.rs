@@ -95,7 +95,7 @@ fn load(path: &Path) -> Result<(AppData, bool)> {
     let parsed = serde_json::from_slice::<serde_json::Value>(&bytes).and_then(|v| {
         let fresh = v.pointer("/settings/lan_password").is_none();
         serde_json::from_value::<AppData>(v.clone()).map(|mut d| {
-            let migrated = d.migrate_marks(&v) | d.settings.migrate_fragment();
+            let migrated = d.migrate_marks(&v) | d.settings.migrate_fragment() | d.settings.migrate_probe();
             (d, fresh || migrated)
         })
     });

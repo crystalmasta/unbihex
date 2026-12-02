@@ -28,6 +28,8 @@ pub struct Owner {
     dir: PathBuf,
     active: parking_lot::Mutex<Option<u64>>,
     app: parking_lot::Mutex<Option<tauri::AppHandle>>,
+    /// The running VPN service, asked which app owns a connection (developer mode).
+    service: parking_lot::Mutex<Option<(Arc<jni::JavaVM>, jni::objects::GlobalRef)>>,
 }
 
 static OWNER: OnceCell<Owner> = OnceCell::new();
@@ -51,6 +53,7 @@ pub fn owner(dir: &Path) -> unbihex_client_core::Result<&'static Owner> {
             dir: dir.clone(),
             active: parking_lot::Mutex::new(None),
             app: parking_lot::Mutex::new(None),
+            service: parking_lot::Mutex::new(None),
         })
     })?;
     if owner.dir != dir {
@@ -60,9 +63,15 @@ pub fn owner(dir: &Path) -> unbihex_client_core::Result<&'static Owner> {
             owner.dir.display()
         );
     }
-    // The whitelist checks run with the owner: from the app or a tile start.
+    // The whitelist checks and the journal's owner lookup run with the owner: from
+    // the app or a tile start.
     static WATCH: std::sync::Once = std::sync::Once::new();
     WATCH.call_once(|| {
+        let journal = owner.client.controller.journal.clone();
+        owner.client.controller.journal.set_owner_lookup(Arc::new(ServiceOwners {
+            journal: Arc::downgrade(&journal),
+            noted: std::sync::atomic::AtomicBool::new(false),
+        }));
         let client = owner.client.clone();
         tauri::async_runtime::spawn(async move { client.run_whitelist(whitelist_event).await });
     });
@@ -136,7 +145,71 @@ pub fn activate(generation: u64, signal: std::fs::File) {
 pub fn clear() {
     if let Some(owner) = OWNER.get() {
         *owner.active.lock() = None;
+        *owner.service.lock() = None;
     }
+}
+
+/// Developer mode: which app owns a connection, asked from the VPN service
+/// (`ConnectivityManager.getConnectionOwnerUid` answers only the app running the
+/// VPN). Straight through JNI, so it works without the app's window too. The first
+/// failure of a run goes into the journal once, so a report says why names are missing.
+struct ServiceOwners {
+    journal: std::sync::Weak<unbihex_client_core::devlog::Journal>,
+    noted: std::sync::atomic::AtomicBool,
+}
+
+impl unbihex_client_core::devlog::OwnerLookup for ServiceOwners {
+    fn owners(&self, queries: &[unbihex_client_core::devlog::OwnerQuery]) -> Vec<Option<String>> {
+        let (names, problem) = match ask_service(queries) {
+            Ok((names, error)) if names.len() != queries.len() => {
+                (Vec::new(), Some(error.unwrap_or_else(|| "неверный ответ VPN-сервиса".into())))
+            }
+            Ok(answer) => answer,
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        if let Some(problem) = problem
+            && !self.noted.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && let Some(journal) = self.journal.upgrade()
+        {
+            journal.note("journal", &format!("Приложение соединения не определяется: {problem}"));
+        }
+        if names.len() == queries.len() { names } else { vec![None; queries.len()] }
+    }
+}
+
+/// The service's answer: one name (or `None`) per query, and its first problem.
+fn ask_service(
+    queries: &[unbihex_client_core::devlog::OwnerQuery],
+) -> Result<(Vec<Option<String>>, Option<String>), String> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        names: Vec<Option<String>>,
+        #[serde(default)]
+        error: Option<String>,
+    }
+    let Some((vm, service)) = OWNER.get().and_then(|o| o.service.lock().clone()) else {
+        return Err("VPN-сервис не запущен".into());
+    };
+    let items = serde_json::to_string(queries).map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread_permanently().map_err(|e| e.to_string())?;
+    let answer = (|| -> jni::errors::Result<String> {
+        let items = JObject::from(env.new_string(items)?);
+        let out = env
+            .call_method(
+                service.as_obj(),
+                "connectionOwnersFromNative",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&items)],
+            )?
+            .l()?;
+        Ok(env.get_string(&JString::from(out))?.into())
+    })();
+    let answer = answer.map_err(|e| {
+        let _ = env.exception_clear();
+        format!("вызов VPN-сервиса: {e}")
+    })?;
+    let answer: Answer = serde_json::from_str(&answer).map_err(|e| e.to_string())?;
+    Ok((answer.names, answer.error))
 }
 
 /// The VPN service closes its end of the stop pipe when the VPN goes away without
@@ -158,6 +231,7 @@ fn stop(generation: u64) {
         if super::android_generation_matches(*owner.active.lock(), generation) {
             tracing::info!("the VPN was switched off outside the app");
             *owner.active.lock() = None;
+            *owner.service.lock() = None;
             owner.client.disconnect().await;
             notify(owner);
             // Swiped away earlier: nothing keeps the process any more.
@@ -259,6 +333,9 @@ fn start(
         if !current(env, &service, generation).unwrap_or(false) {
             owner.client.disconnect().await;
             return Err("запуск VPN отменён".into());
+        }
+        if let (Ok(vm), Ok(service)) = (env.get_java_vm(), env.new_global_ref(&service)) {
+            *owner.service.lock() = Some((Arc::new(vm), service));
         }
         activate(generation as u64, signal.into());
         notify(owner);

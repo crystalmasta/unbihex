@@ -92,6 +92,7 @@ test("the probe presets are the documented ones, Google first", () => {
   assert.deepEqual(
     PROBE_PRESETS.map((p) => p.url),
     [
+      "http://www.gstatic.com/generate_204",
       "https://www.gstatic.com/generate_204",
       "https://cp.cloudflare.com/generate_204",
       "http://cp.cloudflare.com/generate_204",

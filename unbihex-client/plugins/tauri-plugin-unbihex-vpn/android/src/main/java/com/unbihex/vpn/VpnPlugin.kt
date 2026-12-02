@@ -246,20 +246,6 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve()
     }
 
-    @InvokeArg
-    class OwnersArgs {
-        var items: Array<OwnerItem> = arrayOf()
-    }
-
-    /** Developer mode: the apps owning connections, `{names: [name | null]}`. */
-    @Command
-    fun connectionOwners(invoke: Invoke) {
-        val args = invoke.parseArgs(OwnersArgs::class.java)
-        val res = JSObject()
-        res.put("names", DevJournal.owners(activity.applicationContext, args.items))
-        invoke.resolve(res)
-    }
-
     /** Developer mode: a folder for reports (Storage Access Framework), `{uri}`. */
     @Command
     fun pickFolder(invoke: Invoke) {

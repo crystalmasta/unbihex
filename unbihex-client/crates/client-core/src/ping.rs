@@ -25,8 +25,11 @@ use unbihex_engine::session::{Network, Session};
 use crate::error::{ClientError, Result};
 use crate::model::{PingMethod, Server};
 
-/// Default probe address: Google's, answers `204 No Content`.
-pub const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
+/// Default probe address: Google's, answers `204 No Content`. Plain HTTP: the delay
+/// is the round trip through the server, without a TLS handshake on top.
+pub const DEFAULT_PROBE_URL: &str = "http://www.gstatic.com/generate_204";
+/// The default before 0.2.15 (HTTPS), moved to [`DEFAULT_PROBE_URL`] on load.
+pub const OLD_DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 /// Longest probe address accepted.
 const MAX_PROBE_URL: usize = 512;
 /// Overall limit for one test.
@@ -570,7 +573,9 @@ mod tests {
     #[test]
     fn probe_addresses_are_checked() {
         let p = parse_probe_url(DEFAULT_PROBE_URL).unwrap();
-        assert_eq!((p.tls, p.host.as_str(), p.port, p.path.as_str()), (true, "www.gstatic.com", 443, "/generate_204"));
+        assert_eq!((p.tls, p.host.as_str(), p.port, p.path.as_str()), (false, "www.gstatic.com", 80, "/generate_204"));
+        let p = parse_probe_url(OLD_DEFAULT_PROBE_URL).unwrap();
+        assert_eq!((p.tls, p.port), (true, 443));
         let p = parse_probe_url(" http://captive.apple.com/hotspot-detect.html ").unwrap();
         assert_eq!((p.tls, p.port, p.authority.as_str()), (false, 80, "captive.apple.com"));
         let p = parse_probe_url("http://[::1]:8080/x?a=1").unwrap();

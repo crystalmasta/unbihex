@@ -17,8 +17,8 @@ fn require(client: &Client) -> Result<(), String> {
     }
 }
 
-/// Sets how owners are found and where finished reports go (Android: the
-/// plugin; desktop: the OS tables).
+/// Sets how owners are found and where finished reports go (desktop: the OS
+/// tables; Android: owners from the VPN service, reports through the plugin).
 pub fn setup(app: &AppHandle, client: &Arc<Client>) {
     let journal = &client.controller.journal;
     #[cfg(desktop)]
@@ -30,8 +30,8 @@ pub fn setup(app: &AppHandle, client: &Arc<Client>) {
     }
     #[cfg(target_os = "android")]
     {
+        // The owner lookup is set with the client (`android_vpn::owner`).
         use tauri_plugin_unbihex_vpn::UnbihexVpnExt;
-        journal.set_owner_lookup(Arc::new(AndroidOwners(app.clone())));
         let handle = app.clone();
         journal.set_export_hook(Arc::new(move |path, uri, keep| {
             let (handle, path, uri) = (handle.clone(), path.display().to_string(), uri.to_string());
@@ -45,22 +45,6 @@ pub fn setup(app: &AppHandle, client: &Arc<Client>) {
     }
     #[cfg(target_os = "ios")]
     let _ = (app, journal);
-}
-
-/// Android: owners through `ConnectivityManager.getConnectionOwnerUid`.
-#[cfg(target_os = "android")]
-struct AndroidOwners(AppHandle);
-
-#[cfg(target_os = "android")]
-impl unbihex_client_core::devlog::OwnerLookup for AndroidOwners {
-    fn owners(&self, queries: &[unbihex_client_core::devlog::OwnerQuery]) -> Vec<Option<String>> {
-        use tauri_plugin_unbihex_vpn::UnbihexVpnExt;
-        let items = serde_json::to_value(queries).unwrap_or_default();
-        match self.0.unbihex_vpn().connection_owners(&items) {
-            Ok(names) if names.len() == queries.len() => names,
-            _ => vec![None; queries.len()],
-        }
-    }
 }
 
 /// Developer mode on or off (seven taps on the version).

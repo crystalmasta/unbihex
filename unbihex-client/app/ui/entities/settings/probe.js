@@ -1,12 +1,13 @@
 // The address server tests and auto-select checks request through a server
 // ("Проверка связи"). Pure: the presets and the check of a typed address.
 
-export const DEFAULT_PROBE_URL = "https://www.gstatic.com/generate_204";
+export const DEFAULT_PROBE_URL = "http://www.gstatic.com/generate_204";
 
 // Ready choices; the first is the default. Any 2xx answer counts (204 from
 // generate_204, 200 from Apple's page).
 export const PROBE_PRESETS = [
-  { url: DEFAULT_PROBE_URL, label: "Google (gstatic.com), HTTPS" },
+  { url: DEFAULT_PROBE_URL, label: "Google (gstatic.com), HTTP (без TLS, чистая задержка)" },
+  { url: "https://www.gstatic.com/generate_204", label: "Google (gstatic.com), HTTPS" },
   { url: "https://cp.cloudflare.com/generate_204", label: "Cloudflare, HTTPS" },
   { url: "http://cp.cloudflare.com/generate_204", label: "Cloudflare, HTTP (без TLS, чистая задержка)" },
   { url: "http://edge-http.microsoft.com/captiveportal/generate_204", label: "Microsoft, HTTP" },
