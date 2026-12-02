@@ -179,6 +179,16 @@ The full plan is in `ROADMAP.en.md`. This file lists what is done and what comes
   any subscriptions; the marks survive subscription updates.
 - Links and JSON subscriptions: `fm` (Xray's finalmask) fragments the TLS ClientHello, as in Xray 26.10.31.
 
+## 02.12 — client 0.2.14, engine 0.1.12
+- Chains (#78): the Chains screen gets a server pool by template, search, sorting by ping on request, "ping all steps" and "pick automatically" (a random one of the five fastest working servers per hop; it only fills the form).
+- Rule databases (#80): per-category `.srs` instead of `geosite.dat`/`geoip.dat` (disk and update traffic ~108 MB → ~1 MB, load peak for `ru-blocked` ~40 → ~8 MB); `.dat` only as a fallback; no GitHub API. Reading `.dat` no longer loads unused categories into memory.
+- "Server not responding": a banner on the home screen, the tray and the Android notification when no connection through the server succeeds for 30 s.
+- Auto-select no longer flaps: smoothed delay, a server is kept for 60 s, it switches only to a clearly faster one.
+- The fake-IP table survives a VPN restart (up to 10 minutes): no "no domain for fake IP" errors after a network change.
+- Choice of the connectivity-check address (Google, Cloudflare, Microsoft, GrapheneOS, Apple, custom) and a fallback; success is a 2xx answer.
+- Developer mode: an "Advanced" tab (engine limits, tunnel, auto-select, detector, databases) and a JSON override of the engine config with warnings when it weakens protection.
+- Android: app data backup is off (server keys do not go to the cloud).
+
 ## 29.11 — client 0.2.13, engine 0.1.11 (pre-release)
 - Server chains ("tunnel in a tunnel"): you → first → (middle) → last → internet, up to 3 servers, any protocol, including Hysteria2 and Shadowsocks UDP as a later hop. The next server's host is resolved by the previous one; if any hop fails there is no connection (never direct); only the first server bypasses TUN. The Chains screen: three drop-downs, ping per step and "ping options" through the servers already chosen. Chains are imported from Xray (`dialerProxy`, `proxySettings`) and sing-box (`detour`) subscriptions.
 - Less memory per connection: relay and TLS buffers are 4 KB when idle and up to 64 KB while transferring (about -40% on the bench).
