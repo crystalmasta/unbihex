@@ -1,9 +1,8 @@
 // "Добавить": a subscription link, server links or a config file of another client.
-import { addInput } from "../../shared/api/index.js";
+import { addInput, qrDecode, scanQr } from "../../shared/api/index.js";
 import { $, emit, onDataClick } from "../../shared/lib/index.js";
 import { refresh, store } from "../../shared/model/index.js";
 import { mountDialog, toast } from "../../shared/ui/index.js";
-import { readQrFromFile, scanQrWithCamera } from "../qr-code/index.js";
 import { addDialogMarkup } from "./markup.js";
 
 export function openAddDialog() {
@@ -66,7 +65,7 @@ function mountQrInput() {
   });
   $("#add-qr-scan").addEventListener("click", async () => {
     try {
-      const text = await scanQrWithCamera();
+      const text = await scanQr();
       if (text) append(text);
     } catch (err) {
       toast(String(err), "error");
@@ -96,4 +95,21 @@ async function submit() {
     btn.textContent = "Добавить";
     refresh();
   }
+}
+
+// A picture's QR codes, one text per line.
+async function readQrFromFile(file) {
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error("Картинка больше 8 МБ");
+  }
+  const reader = new FileReader();
+  const dataUrl = await new Promise((resolve, reject) => {
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Не удалось прочитать картинку"));
+    reader.readAsDataURL(file);
+  });
+
+  const base64Data = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const texts = await qrDecode(base64Data);
+  return texts.join("\n");
 }

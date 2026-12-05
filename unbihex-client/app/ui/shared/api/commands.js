@@ -37,6 +37,10 @@ export const setTemplateServer = (id, server, member) => invoke("set_template_se
 
 // Subscriptions and links
 export const addInput = (text) => invoke("add_input", { text });
+// QR codes (issue #85): an SVG for a text, the texts of a picture (base64), the camera (Android).
+export const qrSvg = (text) => invoke("qr_svg", { text });
+export const qrDecode = (data) => invoke("qr_decode", { data });
+export const scanQr = () => invoke("scan_qr");
 export const updateSubscription = (id) => invoke("update_subscription", { id });
 export const updateAllSubscriptions = () => invoke("update_all");
 export const editSubscription = (id, name, url, userAgent) => invoke("edit_subscription", { id, name, url, userAgent });
