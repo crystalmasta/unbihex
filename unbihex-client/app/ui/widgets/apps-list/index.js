@@ -15,14 +15,34 @@ function renderApps() {
   const q = $("#apps-search").value.trim().toLowerCase();
   const list = (appsAll || [])
     .filter((a) => !q || a.name.toLowerCase().includes(q) || a.package.toLowerCase().includes(q))
-    .sort((a, b) => a.name.localeCompare(b.name) || a.package.localeCompare(b.package));
+    .sort((a, b) => {
+      const aPicked = appsPicked.has(a.package);
+      const bPicked = appsPicked.has(b.package);
+
+      if (aPicked && !bPicked) {
+        return -1; // a comes before b
+      }
+      if (!aPicked && bPicked) {
+        return 1; // b comes before a
+      }
+      // If both are picked or neither is picked, maintain original sorting
+      if (a.name.localeCompare(b.name) !== 0) {
+        return a.name.localeCompare(b.name);
+      }
+      return a.package.localeCompare(b.package);
+    });
+
   $("#apps-list").innerHTML = list.length
     ? list
         .map(
-          (a) => `<label title="${esc(a.package)}">
+          (a) => {
+            const pkg = a.name !== a.package ? `<small class="app-pkg">${esc(a.package)}</small>` : "";
+            const nameHtml = `<span class="app-name">${esc(a.name)}${pkg}</span>`;
+            return `<label title="${esc(a.package)}">
         ${a.icon ? `<img src="${esc(a.icon)}" alt="" />` : '<span class="noicon"></span>'}
-        <span class="app-name">${esc(a.name)}</span>
-        <input type="checkbox" data-pkg="${esc(a.package)}" ${appsPicked.has(a.package) ? "checked" : ""} /></label>`,
+        ${nameHtml}
+        <input type="checkbox" data-pkg="${esc(a.package)}" ${appsPicked.has(a.package) ? "checked" : ""} /></label>`;
+          },
         )
         .join("")
     : '<p class="hint">Ничего не найдено</p>';
@@ -69,7 +89,8 @@ export function mountAppsList(options) {
     if (!pkg) return;
     if (e.target.checked) appsPicked.add(pkg);
     else appsPicked.delete(pkg);
-    $("#apps-picked").textContent = `выбрано: ${appsPicked.size}`;
+    // The picked apps stay on top (#62).
+    renderApps();
   });
   $("#apps-save").addEventListener("click", saveApps);
 }
