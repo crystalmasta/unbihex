@@ -132,3 +132,30 @@ export function advancedDefaults() {
   const top = Object.fromEntries(TOP_FIELDS.map((f) => [f.key, f.def]));
   return { advanced, ...top, config_patch: "" };
 }
+
+// Whether a field's form value (a string, or a checkbox's boolean) is its default;
+// an empty field means the default.
+export function isAdvDefault(def, raw) {
+    if (typeof raw === "boolean") {
+        return raw === def;
+    }
+
+    const t = String(raw ?? "").trim();
+    if (t === "") {
+        return true;
+    }
+
+    if (def === null || def === undefined) {
+        return false;
+    }
+
+    if (typeof def === "number") {
+        return Number(t) === def;
+    }
+
+    if (typeof def === "string") {
+        return t === String(def);
+    }
+
+    return t === String(def);
+}

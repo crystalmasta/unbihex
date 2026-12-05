@@ -325,6 +325,7 @@ label.check input { width: 18px; height: 18px; margin: 1px 0 0; flex: none; acce
 .adv-field > label { flex: 1; min-width: 0; }
 .adv-field > label.check { align-items: center; }
 .adv-field > .btn { flex: none; }
+.adv-field.adv-changed .lbl, .adv-field.adv-changed label.check > span, .adv-field.adv-changed input, textarea.adv-changed { color: var(--warn); }
 #patch-result { max-height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 /* By Finorion (github.com/Finorion), PR #58. */
 .save-bar {

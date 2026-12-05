@@ -129,3 +129,13 @@ test("the pair of probe addresses names which one is wrong", () => {
   assert.match(probeSettingsProblem("nope", ""), /^Проверка связи/);
   assert.match(probeSettingsProblem(DEFAULT_PROBE_URL, "nope"), /^Запасной адрес/);
 });
+
+test("a field is default when empty or equal to its default", async () => {
+  const { isAdvDefault } = await import("../../app/ui/pages/settings/advanced-fields.js");
+  const cases = [
+    [300, "300", true], [300, "", true], [300, "301", false], [0, "0", true],
+    ["198.18.0.0/15", "198.18.0.0/15 ", true], ["198.18.0.0/15", "10.0.0.0/8", false],
+    [null, "", true], [null, "eth0", false], [true, true, true], [true, false, false],
+  ];
+  for (const [def, raw, want] of cases) assert.equal(isAdvDefault(def, raw), want, `${def} ${raw}`);
+});

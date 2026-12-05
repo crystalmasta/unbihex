@@ -4,7 +4,7 @@ import { $ } from "../../shared/lib/index.js";
 import { patchWarnings, previewConfig } from "../../shared/api/index.js";
 import { store } from "../../shared/model/index.js";
 import { toast } from "../../shared/ui/index.js";
-import { ADV_FIELDS, TOP_FIELDS, advancedDefaults, advancedSettingsProblem, patchProblem } from "./advanced-fields.js";
+import { ADV_FIELDS, TOP_FIELDS, advancedDefaults, advancedSettingsProblem, isAdvDefault, patchProblem } from "./advanced-fields.js";
 import { checkSettingsDirty } from "./dirty.js";
 import { readSettings } from "./read.js";
 import { showSettingsTab } from "../../widgets/settings-tabs/index.js";
@@ -24,6 +24,65 @@ export function fillAdvanced(s) {
   $("#adv-geo-urls").textContent = `Правила .srs: ${s.geo_srs_url || "—"} · geosite.dat: ${s.geosite_url || "—"} · geoip.dat: ${s.geoip_url || "—"}`;
   showPatchStatus();
   hidePreview();
+  markChangedAdvanced();
+}
+
+// Fields that differ from their defaults stand out (yellow on the dark theme).
+export function markChangedAdvanced() {
+    const f = $("#settings-form");
+
+    // 1. Handle ADV_FIELDS
+    for (const { key, def } of ADV_FIELDS) {
+        const input = f[`adv_${key}`];
+        if (!input) continue;
+
+        const raw = input.value;
+        const isDefault = isAdvDefault(def, raw);
+
+        if (!isDefault) {
+            input.closest(".adv-field").classList.add("adv-changed");
+        } else {
+            input.closest(".adv-field").classList.remove("adv-changed");
+        }
+    }
+
+    // 2. Handle TOP_FIELDS
+    for (const { key, def } of TOP_FIELDS) {
+        const input = f[key];
+
+        if (!input) continue;
+
+        if (key === "tun_routes") {
+            // Checkbox handling
+            const isChecked = input.checked;
+            const isDefault = isAdvDefault(def, isChecked);
+            if (!isDefault) {
+                input.closest(".adv-field").classList.add("adv-changed");
+            } else {
+                input.closest(".adv-field").classList.remove("adv-changed");
+            }
+        } else {
+            // Other fields
+            const raw = input.value;
+            const isDefault = isAdvDefault(def, raw);
+            if (!isDefault) {
+                input.closest(".adv-field").classList.add("adv-changed");
+            } else {
+                input.closest(".adv-field").classList.remove("adv-changed");
+            }
+        }
+    }
+
+    // 3. Handle config_patch textarea
+    const configPatch = f.config_patch;
+    if (configPatch) {
+        const patchValue = configPatch.value.trim();
+        if (patchValue !== "") {
+            configPatch.classList.add("adv-changed");
+        } else {
+            configPatch.classList.remove("adv-changed");
+        }
+    }
 }
 
 // The tab is for developer mode only.
@@ -100,6 +159,7 @@ function resetField(key) {
   else if (TOP_FIELDS.some((x) => x.key === key)) f[key].value = TOP_FIELDS.find((x) => x.key === key).def ?? "";
   else f[`adv_${key}`].value = ADV_FIELDS.find((x) => x.key === key).def;
   showPatchStatus();
+  markChangedAdvanced();
   checkSettingsDirty();
 }
 
@@ -120,6 +180,9 @@ export function initAdvanced() {
     if (g) showSettingsTab(g.dataset.tabGoto);
   });
   f.config_patch.addEventListener("input", showPatchStatus);
+  $("#view-settings").addEventListener("input", (e) => {
+    if (e.target.closest("[data-tab=advanced]")) markChangedAdvanced();
+  });
   $("#patch-preview").addEventListener("click", (e) => showPreview(e.currentTarget));
   $("#patch-hide").addEventListener("click", hidePreview);
   $("#adv-reset-all").addEventListener("click", resetAll);
