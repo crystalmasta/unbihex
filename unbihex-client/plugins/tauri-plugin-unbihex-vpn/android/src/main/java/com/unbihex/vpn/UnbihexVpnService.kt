@@ -38,6 +38,8 @@ object NativeVpn {
     external fun details(dataDir: String): String?
     /** [NetWatch]: 0 another network, 1 screen on, 2 screen off. */
     external fun netEvent(kind: Int)
+    /** The app's own start: this service answers the journal's owner lookups. */
+    external fun attach(dataDir: String, service: UnbihexVpnService)
 }
 
 /**
@@ -384,6 +386,12 @@ class UnbihexVpnService : VpnService() {
                     }
                 }
                 if (callback == null) throw IllegalStateException("нет обработчика запуска VPN")
+                // Before the engine starts, so its first connections get app names.
+                try {
+                    NativeVpn.attach(applicationInfo.dataDir, this)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "owner lookup not attached", e)
+                }
                 callback.invoke(fds[0], fds[1], value, null)
                 fds = null
             } catch (e: Exception) {

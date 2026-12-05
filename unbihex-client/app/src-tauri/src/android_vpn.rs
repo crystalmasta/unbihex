@@ -175,12 +175,14 @@ impl unbihex_client_core::devlog::OwnerLookup for ServiceOwners {
     fn owners(&self, queries: &[unbihex_client_core::devlog::OwnerQuery]) -> Vec<Option<String>> {
         use std::sync::atomic::Ordering::Relaxed;
         let (names, uids, mut problem) = match ask_service(queries) {
-            Ok((names, _, error)) if names.len() != queries.len() => (
+            // Between runs: not a miss, nothing to count.
+            Ok(None) => return vec![None; queries.len()],
+            Ok(Some((names, _, error))) if names.len() != queries.len() => (
                 Vec::new(),
                 Vec::new(),
                 Some(error.unwrap_or_else(|| "неверный ответ VPN-сервиса".into())),
             ),
-            Ok(answer) => answer,
+            Ok(Some(answer)) => answer,
             Err(e) => (Vec::new(), Vec::new(), Some(e)),
         };
         if !names.is_empty() {
@@ -217,10 +219,11 @@ impl unbihex_client_core::devlog::OwnerLookup for ServiceOwners {
 /// Names, the system's uids and the first problem, one name and uid per query.
 type ServiceAnswer = (Vec<Option<String>>, Vec<i32>, Option<String>);
 
-/// The service's answer: one name (or `None`) and the system's uid per query, and its first problem.
+/// The service's answer: one name (or `None`) and the system's uid per query, and
+/// its first problem; `None` while no VPN service is attached.
 fn ask_service(
     queries: &[unbihex_client_core::devlog::OwnerQuery],
-) -> Result<ServiceAnswer, String> {
+) -> Result<Option<ServiceAnswer>, String> {
     #[derive(serde::Deserialize)]
     struct Answer {
         names: Vec<Option<String>>,
@@ -230,8 +233,7 @@ fn ask_service(
         error: Option<String>,
     }
     let Some((vm, service)) = OWNER.get().and_then(|o| o.service.lock().clone()) else {
-        // Between runs: not a problem worth the run's one note.
-        return Ok((vec![None; queries.len()], Vec::new(), None));
+        return Ok(None);
     };
     let items = serde_json::to_string(queries).map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread_permanently().map_err(|e| e.to_string())?;
@@ -252,7 +254,7 @@ fn ask_service(
         format!("вызов VPN-сервиса: {e}")
     })?;
     let answer: Answer = serde_json::from_str(&answer).map_err(|e| e.to_string())?;
-    Ok((answer.names, answer.uids, answer.error))
+    Ok(Some((answer.names, answer.uids, answer.error)))
 }
 
 /// The VPN service closes its end of the stop pipe when the VPN goes away without
@@ -509,6 +511,27 @@ pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_details(
     .unwrap_or_default();
     let _ = env.exception_clear();
     env.new_string(text).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+/// `NativeVpn.attach`: the app's own start hands over the VPN service right after
+/// it builds the TUN, before the engine starts, so connection owners are asked
+/// from it (the tile's start keeps it in [`start`]).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_attach(
+    mut env: JNIEnv,
+    _object: JObject,
+    dir: JString,
+    service: JObject,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(dir) = env.get_string(&dir).map(String::from) else { return };
+        let Ok(owner) = owner(Path::new(&dir)) else { return };
+        if let (Ok(vm), Ok(service)) = (env.get_java_vm(), env.new_global_ref(&service)) {
+            *owner.service.lock() = Some((Arc::new(vm), service));
+            reset_owner_notes();
+        }
+    }));
+    let _ = env.exception_clear();
 }
 
 /// `NativeVpn.stop`: stops `generation` if it is still the running session.

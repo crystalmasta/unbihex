@@ -251,7 +251,10 @@ async fn do_connect(app: &AppHandle, client: &Client) -> Result<ConnectionInfo, 
         }
         Err(e) => {
             #[cfg(target_os = "android")]
-            stop_vpn_generation(app, generation).await;
+            {
+                android_vpn::clear();
+                stop_vpn_generation(app, generation).await;
+            }
             #[cfg(not(target_os = "android"))]
             stop_vpn_service(app).await;
             Err(e)
