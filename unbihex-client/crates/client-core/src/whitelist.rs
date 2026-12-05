@@ -580,6 +580,18 @@ impl Client {
         Some(if self.data.read().whitelist.active { format!("Белые списки · {server}") } else { server })
     }
 
+    /// The notification's second line: the last ping of the server in use and
+    /// the session's traffic; `None` when nothing is connected.
+    pub async fn notification_details(&self) -> Option<String> {
+        let st = self.status().await;
+        if !st.connected {
+            return None;
+        }
+        let name = st.current_server()?;
+        let ping = self.data.read().servers.iter().find(|x| x.name == name).and_then(|x| x.ping_ms);
+        Some(crate::notify::details(ping, st.proxy_down + st.direct_down, st.proxy_up + st.direct_up))
+    }
+
     /// Runs the detection for as long as the app does: checks once a minute in
     /// the foreground, every 5 minutes in the background, at once on another
     /// network or a run of direct timeouts, 10 s later to confirm a change.

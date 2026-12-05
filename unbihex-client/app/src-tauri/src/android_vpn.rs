@@ -491,6 +491,26 @@ pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_server(
     env.new_string(name).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
+/// `NativeVpn.details`: the notification's second line (ping and traffic);
+/// empty when nothing runs.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_details(
+    mut env: JNIEnv,
+    _object: JObject,
+    dir: JString,
+) -> jstring {
+    let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let dir: String = env.get_string(&dir).ok()?.into();
+        let owner = owner(Path::new(&dir)).ok()?;
+        tauri::async_runtime::block_on(owner.client.notification_details())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    let _ = env.exception_clear();
+    env.new_string(text).map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
 /// `NativeVpn.stop`: stops `generation` if it is still the running session.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_stop(

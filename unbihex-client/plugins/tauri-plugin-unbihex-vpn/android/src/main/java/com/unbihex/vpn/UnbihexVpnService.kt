@@ -34,6 +34,8 @@ object NativeVpn {
     /** The notification's line: the server in use (with auto-select, the balancer's
      *  pick now), "Белые списки · " in front while that mode is on; empty when off. */
     external fun server(dataDir: String): String?
+    /** The notification's second line: ping and traffic; empty when nothing runs. */
+    external fun details(dataDir: String): String?
     /** [NetWatch]: 0 another network, 1 screen on, 2 screen off. */
     external fun netEvent(kind: Int)
 }
@@ -141,6 +143,7 @@ class UnbihexVpnService : VpnService() {
     }
     /** The server named in the "VPN включён" notification; null while it is not shown. */
     private var shownServer: String? = null
+    private var shownDetails: String = ""
     /** The last server in use seen by [followServer], to refresh the tile on a change. */
     private var followed: String? = null
     private val follow = Runnable { checkServer() }
@@ -160,11 +163,14 @@ class UnbihexVpnService : VpnService() {
         val dir = applicationInfo.dataDir
         names.execute {
             val name = try { NativeVpn.server(dir) } catch (e: Throwable) { null }
+            val details = try { NativeVpn.details(dir) } catch (e: Throwable) { null } ?: ""
             main.post {
                 val running = synchronized(lock) {
                     val live = current === this && lifecycle.state == "connected"
-                    if (live && !name.isNullOrBlank() && shownServer != null && name != shownServer) {
-                        try { updateNotification(name) } catch (e: Exception) { Log.w(TAG, "notification update failed", e) }
+                    val shown = shownServer
+                    if (live && shown != null && ((!name.isNullOrBlank() && name != shown) || details != shownDetails)) {
+                        val server = if (name.isNullOrBlank()) shown else name
+                        try { updateNotification(server, details) } catch (e: Exception) { Log.w(TAG, "notification update failed", e) }
                     }
                     live
                 }
@@ -415,15 +421,17 @@ class UnbihexVpnService : VpnService() {
             startForeground(NOTIFICATION_ID, notification)
         }
         shownServer = if (connecting) null else server
+        shownDetails = ""
     }
 
     /** The shown notification names another server: replaced in place, no new foreground start. */
-    private fun updateNotification(server: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(server, false))
+    private fun updateNotification(server: String, details: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(server, false, details))
         shownServer = server
+        shownDetails = details
     }
 
-    private fun buildNotification(server: String, connecting: Boolean): Notification {
+    private fun buildNotification(server: String, connecting: Boolean, details: String = ""): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(CHANNEL_ID, "VPN", NotificationManager.IMPORTANCE_LOW)
@@ -449,6 +457,7 @@ class UnbihexVpnService : VpnService() {
             .setSmallIcon(R.drawable.ic_unbihex_vpn)
             .setContentTitle(if (connecting) "Подключение" else "VPN включён")
             .setContentText(if (server.isEmpty()) "Unbihex" else server)
+            .setSubText(details.ifEmpty { null })
             .setOngoing(true)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
@@ -464,6 +473,7 @@ class UnbihexVpnService : VpnService() {
 
     private fun stopForegroundCompat() {
         shownServer = null
+        shownDetails = ""
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(Service.STOP_FOREGROUND_REMOVE)
         } else {

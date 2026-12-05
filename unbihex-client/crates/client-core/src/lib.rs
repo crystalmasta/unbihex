@@ -23,6 +23,7 @@ pub mod redact;
 pub mod platform;
 pub mod subscription;
 pub mod trust;
+pub mod notify;
 pub mod update;
 pub mod whitelist;
 
