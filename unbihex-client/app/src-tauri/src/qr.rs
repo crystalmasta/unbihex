@@ -12,10 +12,14 @@ pub fn to_svg(text: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err("пустой текст".to_owned());
     }
-    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M)
-        .or_else(|_| qrcode::QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L))
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L)
         .map_err(|_| "слишком длинно для QR-кода".to_owned())?;
-    Ok(code.render::<Color>().min_dimensions(256, 256).quiet_zone(true).dark_color(Color("#000000")).light_color(Color("#ffffff")).build())
+    Ok(code.render::<Color>()
+        .min_dimensions(256, 256)
+        .quiet_zone(true)
+        .dark_color(Color("#000000"))
+        .light_color(Color("#ffffff"))
+        .build())
 }
 
 /// Every QR code text found in a PNG, JPEG or WebP picture.

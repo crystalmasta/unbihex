@@ -361,7 +361,7 @@ label.check input { width: 18px; height: 18px; margin: 1px 0 0; flex: none; acce
 .update-title { font-weight: 700; }
 /* QR codes (issue #85): black on white whatever the theme, so cameras read them. */
 .qr-box { display: grid; place-items: center; padding: 12px; border-radius: 12px; background: #fff; }
-.qr-box svg { width: min(72vw, 320px); height: auto; }
+.qr-box svg { width: 100%; max-width: 440px; height: auto; }
 .update-notes {
   margin: 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   font: inherit; font-size: 13px; color: var(--text);
