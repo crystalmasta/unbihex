@@ -607,6 +607,11 @@ impl Client {
             {
                 s.whitelist_template = None;
             }
+            if let Some(t) = s.whitelist_servers_template
+                && !d.auto_templates.iter().any(|x| x.id == t)
+            {
+                s.whitelist_servers_template = None;
+            }
             for list in [&mut s.whitelist_allowed, &mut s.whitelist_blocked] {
                 list.retain(|h| !h.trim().is_empty());
                 list.iter_mut().for_each(|h| *h = h.trim().to_string());
@@ -1013,6 +1018,9 @@ impl Client {
             }
             if d.settings.whitelist_template == Some(id) {
                 d.settings.whitelist_template = None;
+            }
+            if d.settings.whitelist_servers_template == Some(id) {
+                d.settings.whitelist_servers_template = None;
             }
             Ok(())
         })

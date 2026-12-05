@@ -66,6 +66,7 @@ export function formSettings() {
     auto_threshold_ms: Math.min(60000, Math.max(0, parseInt(f.auto_threshold_ms.value, 10) || 0)),
     whitelist_mode: f.whitelist_mode.value,
     whitelist_template: f.whitelist_template.value || null,
+    whitelist_servers_template: f.whitelist_servers_template.value || null,
     whitelist_routing: f.whitelist_routing.value || null,
     whitelist_allowed: lines(f.whitelist_allowed.value),
     whitelist_blocked: lines(f.whitelist_blocked.value),

@@ -8,7 +8,7 @@ import { checkSettingsDirty } from "./dirty.js";
 
 // `value` is the template to show as chosen ("" — all servers), `wlValue` the one
 // for whitelists ("" — none); without them the pickers keep their choice.
-export function renderTemplates(value, wlValue) {
+export function renderTemplates(value, wlValue, wlServersValue) {
   const S = store.S;
   const sel = $("#auto-template");
   const want = value ?? sel.value;
@@ -23,6 +23,13 @@ export function renderTemplates(value, wlValue) {
     wl,
     [["", "Не переключать"], ...templates().map((t) => [t.id, `Шаблон «${t.name}»`])],
     templates().some((t) => t.id === wlWant) ? wlWant : "",
+  );
+  const ws = $("#wl-servers");
+  const wsWant = wlServersValue ?? ws.value;
+  fillSelect(
+    ws,
+    [["", "Не проверять (только сайты)"], ...templates().map((t) => [t.id, `Шаблон «${t.name}»`])],
+    templates().some((t) => t.id === wsWant) ? wsWant : "",
   );
   $("#templates-list").innerHTML = templates()
     .map((t) => {

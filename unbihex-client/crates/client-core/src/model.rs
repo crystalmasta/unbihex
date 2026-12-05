@@ -436,6 +436,10 @@ pub struct Settings {
     pub whitelist_allowed: Vec<String>,
     /// Hosts a whitelist blocks; empty: [`crate::whitelist::DEFAULT_BLOCKED`].
     pub whitelist_blocked: Vec<String>,
+    /// Servers that whitelists block (ordinary VPN servers, not bypass ones),
+    /// checked directly: most of them answering means no whitelists (#79).
+    /// `None`: only the sites decide.
+    pub whitelist_servers_template: Option<Uuid>,
     /// Developer mode (seven taps on the version in the settings): the
     /// connection journal and its reports ([`crate::devlog`]).
     pub dev_mode: bool,
@@ -635,6 +639,7 @@ impl Default for Settings {
             whitelist_routing: None,
             whitelist_allowed: Vec::new(),
             whitelist_blocked: Vec::new(),
+            whitelist_servers_template: None,
             dev_mode: false,
             report_dir: String::new(),
             report_keep: crate::devlog::DEFAULT_KEEP,

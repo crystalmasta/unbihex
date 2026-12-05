@@ -34,6 +34,10 @@ export const autoMarkup = `          <fieldset data-tab="auto">
               </select>
             </label>
             <p class="hint" id="wl-status"></p>
+            <label><span class="lbl">Проверять по серверам<button type="button" class="info-btn" data-info="i-wl-servers" aria-label="Подробнее">ⓘ</button></span>
+              <select name="whitelist_servers_template" id="wl-servers"></select>
+            </label>
+            <p class="info" id="i-wl-servers" hidden>Шаблон с обычными VPN-серверами — теми, что белые списки блокируют (не серверы обхода). При каждой проверке к пяти случайным из них подключаются напрямую, в обход VPN: отвечают хотя бы три (или все, если их меньше) — белых списков нет, что бы ни показали сайты; не отвечает ни один — белые списки. Безлимитные серверы подписки меняются: держите шаблон актуальным.</p>
             <label><span class="lbl">Шаблон автовыбора</span>
               <select name="whitelist_template" id="wl-template"></select>
             </label>

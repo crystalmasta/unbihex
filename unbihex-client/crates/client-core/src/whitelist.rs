@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::client::Client;
 use crate::error::Result;
-use crate::model::{AutoSelect, RoutingMode, Settings, WhitelistMode, WhitelistSaved};
+use crate::model::{AutoSelect, RoutingMode, Server, Settings, WhitelistMode, WhitelistSaved};
 use crate::subscription::Dial;
 
 /// Sites a whitelist lets through.
@@ -64,6 +64,79 @@ pub fn classify(allowed_ok: usize, allowed_total: usize, blocked_ok: usize, bloc
     } else {
         NetState::Normal
     }
+}
+
+/// Servers of [`Settings::whitelist_servers_template`] checked in one round.
+pub const SERVER_SAMPLE: usize = 5;
+/// Servers that must answer for "no whitelists" (fewer when fewer are checked).
+pub const SERVERS_NEEDED: usize = 3;
+
+/// The sites' verdict `base` with the template's servers (#79): `ok` of
+/// `total` answered a direct TCP connection.
+pub fn classify_servers(base: NetState, ok: usize, total: usize) -> NetState {
+    // 1. total == 0 → return base.
+    if total == 0 {
+        return base;
+    }
+
+    // 2. need = SERVERS_NEEDED.min(total); if ok >= need → NetState::Normal.
+    let need = SERVERS_NEEDED.min(total);
+    if ok >= need {
+        return NetState::Normal;
+    }
+
+    // 3. if ok == 0 → if base == NetState::Offline { NetState::Offline } else { NetState::Whitelist }.
+    if ok == 0 {
+        if base == NetState::Offline {
+            return NetState::Offline;
+        } else {
+            return NetState::Whitelist;
+        }
+    }
+
+    // 4. otherwise → base.
+    base
+}
+
+/// Up to [`SERVER_SAMPLE`] distinct `(host, port)` of the servers in `ids`
+/// to check directly: known, usable, over TCP; a random pick by `seed`.
+pub fn pick_servers(servers: &[Server], ids: &[Uuid], seed: u64) -> Vec<(String, u16)> {
+    use std::collections::HashSet;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut candidates: Vec<(String, u16)> = Vec::new();
+    let mut seen: HashSet<(String, u16)> = HashSet::new();
+
+    for id in ids {
+        for server in servers {
+            if server.id == *id {
+                let is_unsupported = server.unsupported.is_some();
+                let is_host_empty = server.host.is_empty();
+                let is_udp_protocol = matches!(server.protocol.as_str(), "hysteria2" | "hy2" | "tuic" | "wireguard");
+
+                if is_unsupported || is_host_empty || is_udp_protocol {
+                    continue;
+                }
+
+                let entry = (server.host.clone(), server.port);
+                if seen.insert(entry.clone()) {
+                    candidates.push(entry);
+                }
+                break;
+            }
+        }
+    }
+
+    candidates.sort_by_cached_key(|(host, port)| {
+        let mut hasher = DefaultHasher::new();
+        seed.hash(&mut hasher);
+        host.hash(&mut hasher);
+        port.hash(&mut hasher);
+        hasher.finish()
+    });
+
+    candidates.truncate(SERVER_SAMPLE);
+
+    candidates
 }
 
 /// Hysteresis: a state is taken after [`CONFIRM`] equal results in a row;
@@ -320,6 +393,34 @@ async fn probe_all(dial: &Option<Dial>, targets: Vec<Target>) -> (usize, usize) 
     (ok, total)
 }
 
+/// Whether `host:port` takes a TCP connection within [`TIMEOUT`] (a server
+/// speaks first only after its own handshake, so connecting is the test).
+async fn reach(dial: Option<Dial>, host: String, port: u16) -> bool {
+    let Ok(addr) = Address::parse_host(&host) else { return false };
+    let target = TargetAddr::new(addr, port);
+    let attempt = async {
+        match dial {
+            Some(d) => d(target).await.is_ok(),
+            None => tokio::net::TcpStream::connect((host.as_str(), port)).await.is_ok(),
+        }
+    };
+    tokio::time::timeout(TIMEOUT, attempt).await.unwrap_or(false)
+}
+
+/// How many of `servers` take a connection, all checked at once.
+async fn reach_all(dial: &Option<Dial>, servers: Vec<(String, u16)>) -> (usize, usize) {
+    let total = servers.len();
+    let mut set = tokio::task::JoinSet::new();
+    for (host, port) in servers {
+        set.spawn(reach(dial.clone(), host, port));
+    }
+    let mut ok = 0;
+    while let Some(r) = set.join_next().await {
+        ok += usize::from(r.unwrap_or(false));
+    }
+    (ok, total)
+}
+
 /// Switches `s` to the whitelist template and routing; what to give back on
 /// leaving, `None` when the settings name neither (only the indicator).
 pub fn enter(s: &mut Settings) -> Option<WhitelistSaved> {
@@ -400,9 +501,15 @@ impl Client {
         let dial = self.controller.direct().await.map(|t| t.dial);
         let allowed = targets(&s.whitelist_allowed, DEFAULT_ALLOWED);
         let blocked = targets(&s.whitelist_blocked, DEFAULT_BLOCKED);
-        let ((a_ok, a_total), (b_ok, b_total)) = tokio::join!(probe_all(&dial, allowed), probe_all(&dial, blocked));
-        let r = classify(a_ok, a_total, b_ok, b_total);
-        tracing::debug!("whitelist check: allowed {a_ok}/{a_total}, others {b_ok}/{b_total}: {r:?}");
+        let servers = s.whitelist_servers_template.map_or_else(Vec::new, |t| {
+            let d = self.data.read();
+            let seed = Uuid::new_v4().as_u64_pair().0;
+            d.auto_templates.iter().find(|x| x.id == t).map_or_else(Vec::new, |x| pick_servers(&d.servers, &x.servers, seed))
+        });
+        let ((a_ok, a_total), (b_ok, b_total), (s_ok, s_total)) =
+            tokio::join!(probe_all(&dial, allowed), probe_all(&dial, blocked), reach_all(&dial, servers));
+        let r = classify_servers(classify(a_ok, a_total, b_ok, b_total), s_ok, s_total);
+        tracing::debug!("whitelist check: allowed {a_ok}/{a_total}, others {b_ok}/{b_total}, servers {s_ok}/{s_total}: {r:?}");
         self.whitelist.record(r);
         r
     }
@@ -519,6 +626,108 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::links::parse_server;
+
+    fn create_base_server(host: &str) -> Server {
+        
+        parse_server(&format!("vless://b831381d-6324-4d53-ad4f-8cda48b30811@{host}:443?security=tls#S")).unwrap()
+    }
+
+    #[test]
+    fn servers_decide_when_enough_answer() {
+
+        assert_eq!(classify_servers(NetState::Whitelist, 3, 5), NetState::Normal);
+        assert_eq!(classify_servers(NetState::Whitelist, 2, 5), NetState::Whitelist);
+        assert_eq!(classify_servers(NetState::Normal, 0, 5), NetState::Whitelist);
+        assert_eq!(classify_servers(NetState::Normal, 2, 5), NetState::Normal);
+        assert_eq!(classify_servers(NetState::Offline, 0, 5), NetState::Offline);
+        assert_eq!(classify_servers(NetState::Offline, 3, 5), NetState::Normal);
+        assert_eq!(classify_servers(NetState::Whitelist, 0, 0), NetState::Whitelist);
+        assert_eq!(classify_servers(NetState::Normal, 0, 0), NetState::Normal);
+        assert_eq!(classify_servers(NetState::Whitelist, 2, 2), NetState::Normal);
+        assert_eq!(classify_servers(NetState::Normal, 1, 1), NetState::Normal);
+        assert_eq!(classify_servers(NetState::Normal, 0, 1), NetState::Whitelist);
+    }
+
+    #[test]
+    fn five_tcp_servers_of_the_template_are_picked() {
+        let mut servers = Vec::new();
+
+        for i in 0..7 {
+            let host = format!("s{}.com", i);
+            let s = parse_server(&format!("vless://b831381d-6324-4d53-ad4f-8cda48b30811@{host}:443?security=tls#S")).unwrap();
+            servers.push(s);
+        }
+
+        let u_server = parse_server("vless://b831381d-6324-4d53-ad4f-8cda48b30811@u.com:443?security=tls#S").unwrap();
+        let mut u_server_modified = u_server;
+        u_server_modified.protocol = "hy2".into();
+        servers.push(u_server_modified);
+
+        let x_server = parse_server("vless://b831381d-6324-4d53-ad4f-8cda48b30811@x.com:443?security=tls#S").unwrap();
+        let mut x_server_modified = x_server;
+        x_server_modified.unsupported = Some("x".into());
+        servers.push(x_server_modified);
+
+        let s0_duplicate = parse_server("vless://b831381d-6324-4d53-ad4f-8cda48b30811@s0.com:443?security=tls#S").unwrap();
+        servers.push(s0_duplicate);
+
+        let out_server = parse_server("vless://b831381d-6324-4d53-ad4f-8cda48b30811@out.com:443?security=tls#S").unwrap();
+        servers.push(out_server);
+
+        let mut ids = Vec::new();
+        for s in &servers {
+            if s.host != "out.com" {
+                ids.push(s.id);
+            }
+        }
+        ids.push(Uuid::new_v4()); // Add one that matches nothing
+
+        let initial_result = pick_servers(&servers, &ids, 7);
+        let repeated_result = pick_servers(&servers, &ids, 7);
+
+        assert_eq!(initial_result.len(), 5);
+
+        for (host, _) in &initial_result {
+            assert!(!host.contains("u.com") && !host.contains("x.com") && !host.contains("out.com"));
+        }
+
+        let mut picked_hosts = std::collections::BTreeSet::new();
+        for (host, _) in &initial_result {
+            picked_hosts.insert(host.clone());
+        }
+        assert_eq!(picked_hosts.len(), initial_result.len()); // Should be 5 distinct hosts
+
+        for (_, port) in &initial_result {
+            assert_eq!(*port, 443);
+        }
+
+        assert_eq!(initial_result, repeated_result);
+    }
+
+    #[test]
+    fn few_servers_are_all_picked() {
+
+        let a_server = create_base_server("a.com");
+        let b_server = create_base_server("b.com");
+
+        let ids = vec![a_server.id, b_server.id];
+        let servers = vec![a_server, b_server];
+
+        let seed = 1;
+        let result = pick_servers(&servers, &ids, seed);
+
+        let mut expected = vec![
+            ("a.com".to_string(), 443),
+            ("b.com".to_string(), 443),
+        ];
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut actual = result;
+        actual.sort_by(|a, b| a.0.cmp(&b.0));
+
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn results_are_classified() {

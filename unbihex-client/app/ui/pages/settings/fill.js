@@ -36,7 +36,7 @@ export function fillSettings() {
   f.udp_mux.checked = s.mux !== false;
   f.user_agent.value = s.user_agent;
   f.auto_select.value = s.auto_select || "off";
-  renderTemplates(s.auto_template || "", s.whitelist_template || "");
+  renderTemplates(s.auto_template || "", s.whitelist_template || "", s.whitelist_servers_template || "");
   f.whitelist_mode.value = s.whitelist_mode || "auto";
   f.whitelist_routing.value = s.whitelist_routing || "";
   f.whitelist_allowed.value = (s.whitelist_allowed || []).join("\n");
