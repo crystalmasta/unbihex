@@ -179,6 +179,17 @@ The full plan is in `ROADMAP.en.md`. This file lists what is done and what comes
   any subscriptions; the marks survive subscription updates.
 - Links and JSON subscriptions: `fm` (Xray's finalmask) fragments the TLS ClientHello, as in Xray 26.10.31.
 
+## 05.12 — client 0.2.16, engine 0.1.14
+- QR codes (#85): a server (the "⋯" menu) and a subscription (a button on its card) can be shown as a QR code; "Add" reads QR codes from a picture and, on Android, from the camera (ZXing, no Google services).
+- Windows and other desktops in TUN mode (#86): when the network adapter goes away (laptop off the dock, another Wi-Fi), the client reconnects over the new network by itself.
+- Whitelists (#79): a template of ordinary VPN servers for the check; when at least 3 of 5 random servers answer directly, there are no whitelists.
+- 32-bit MIPS routers (#64, Keenetic Ultra II and others): `unbihex-cli` builds for `mipsel`.
+- Android apps for the VPN (#62): picked ones on top, the package name under the app name.
+- "Advanced" (#83): settings that differ from their defaults are highlighted.
+- The Android notification shows the ping and the session traffic.
+- Android journal (#77): the app of a connection is found also when the VPN is started from the app, not only from the tile.
+- "Latest version installed" sits on its own line under "Check now".
+
 ## 02.12 — client 0.2.15, engine 0.1.13
 - Ping is plain HTTP again by default: `http://www.gstatic.com/generate_204` (HTTPS in 0.2.14 added a handshake to every measurement); the old default moves by itself, a chosen address stays.
 - Fake IP: a connection to an address the table no longer has (an app keeps it from an earlier run) goes on by its SNI/Host name instead of a reset; the table survives a VPN restart for up to 24 hours.

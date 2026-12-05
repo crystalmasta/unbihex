@@ -2650,7 +2650,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "unbihex-engine"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -2679,6 +2679,7 @@ dependencies = [
  "netdev",
  "parking_lot",
  "percent-encoding",
+ "portable-atomic",
  "quinn",
  "rand 0.8.8",
  "regex-lite",

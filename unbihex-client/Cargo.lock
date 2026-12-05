@@ -5589,7 +5589,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-unbihex-vpn"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "serde",
  "serde_json",
@@ -6143,7 +6143,7 @@ checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
 name = "unbihex-cli"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "ratatui",
  "serde",
@@ -6158,7 +6158,7 @@ dependencies = [
 
 [[package]]
 name = "unbihex-client"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "image",
  "jni 0.21.1",
@@ -6182,7 +6182,7 @@ dependencies = [
 
 [[package]]
 name = "unbihex-client-core"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6213,7 +6213,7 @@ dependencies = [
 
 [[package]]
 name = "unbihex-engine"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -6268,7 +6268,7 @@ dependencies = [
 
 [[package]]
 name = "unbihex-ffi"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "tokio",
  "tracing",
