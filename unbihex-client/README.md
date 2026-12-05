@@ -291,6 +291,9 @@ sysctl -w net.ipv4.ip_forward=1
 
 Сборка под Linux из Windows: `cargo zigbuild --release -p unbihex-cli --target x86_64-unknown-linux-musl`
 (нужны [zig](https://ziglang.org) и `cargo install cargo-zigbuild`); на самом Linux — `cargo build --release -p unbihex-cli`.
+32-битный MIPS (роутеры на MT7621, например Keenetic Ultra II) — цель третьего уровня, нужен nightly с исходниками std:
+`cargo +nightly zigbuild --release -p unbihex-cli --target mipsel-unknown-linux-musl -Zbuild-std=std,panic_abort`
+(`rustup toolchain install nightly --component rust-src`).
 
 ## Сборка для macOS (Apple Silicon)
 

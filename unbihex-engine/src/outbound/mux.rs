@@ -21,7 +21,8 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use crate::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex as SyncMutex;

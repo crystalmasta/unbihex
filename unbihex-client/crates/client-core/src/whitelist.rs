@@ -8,7 +8,8 @@
 //! (the user's choice comes back when it ends, unless the user changed it in
 //! the meantime), and the window, tray and notification show it.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use unbihex_engine::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;

@@ -2811,6 +2811,7 @@ dependencies = [
  "netdev",
  "parking_lot",
  "percent-encoding",
+ "portable-atomic",
  "proptest",
  "quinn",
  "rand 0.8.8",

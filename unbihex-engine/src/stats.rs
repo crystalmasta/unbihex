@@ -1,6 +1,7 @@
 //! Traffic counters, split by whether bytes went through a proxy or directly.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+use crate::atomic::AtomicU64;
 
 /// Byte counters updated while data is relayed.
 #[derive(Debug, Default)]

@@ -7,7 +7,8 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use crate::atomic::AtomicI64;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;

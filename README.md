@@ -17,8 +17,8 @@ Hysteria2 (TCP/UDP, Salamander), а также TrustTunnel (HTTP/2) и NaiveProx
 | `Unbihex-<версия>-windows-setup.exe` | Windows 10/11 x64, установщик |
 | `Unbihex-<версия>-windows-portable.zip` | Windows 10/11 x64 без установки: распакуйте и запустите `Unbihex.exe` |
 | `Unbihex-<версия>-android-arm64.apk` | Android 7+ (arm64) |
-| `unbihex-cli-<версия>-linux-x86_64.tar.gz`, `…-aarch64`, `…-armv7` | консольный клиент для Linux без меню: роутеры, NAS, скрипты (статический бинарник, любой дистрибутив) |
-| `unbihex-cli-tui-<версия>-linux-x86_64.tar.gz`, `…-aarch64`, `…-armv7` | тот же клиент с меню на весь экран, как у btop: серверы и работа в консоли |
+| `unbihex-cli-<версия>-linux-x86_64.tar.gz`, `…-aarch64`, `…-armv7`, `…-mipsel` | консольный клиент для Linux без меню: роутеры, NAS, скрипты (статический бинарник, любой дистрибутив) |
+| `unbihex-cli-tui-<версия>-linux-x86_64.tar.gz`, `…-aarch64`, `…-armv7`, `…-mipsel` | тот же клиент с меню на весь экран, как у btop: серверы и работа в консоли |
 
 Для macOS (Apple Silicon) готовых файлов нет: есть неофициальная сборка скриптом, см.
 [`unbihex-client/README.md`](unbihex-client/README.md#сборка-для-macos-apple-silicon).

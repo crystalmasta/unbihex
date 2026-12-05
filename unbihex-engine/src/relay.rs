@@ -1,7 +1,8 @@
 //! Bidirectional copying with idle timeouts and half-close (SPEC §7).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+use crate::atomic::AtomicU64;
 use std::time::Duration;
 
 use tokio::time::Instant;

@@ -297,6 +297,9 @@ without subscriptions and the data folder. This mode never touches routes or DNS
 
 Building for Linux from Windows: `cargo zigbuild --release -p unbihex-cli --target x86_64-unknown-linux-musl`
 (needs [zig](https://ziglang.org) and `cargo install cargo-zigbuild`); on Linux itself, `cargo build --release -p unbihex-cli`.
+32-bit MIPS (MT7621 routers such as the Keenetic Ultra II) is a tier 3 target and needs nightly with the std sources:
+`cargo +nightly zigbuild --release -p unbihex-cli --target mipsel-unknown-linux-musl -Zbuild-std=std,panic_abort`
+(`rustup toolchain install nightly --component rust-src`).
 
 ## Building for macOS (Apple Silicon)
 

@@ -75,6 +75,9 @@ h3 = "0.0.8"
 h3-quinn = "0.0.10"
 blake2 = "0.10"
 
+[target.'cfg(not(target_has_atomic = "64"))'.dependencies]
+portable-atomic = { version = "1.15", features = ["fallback"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

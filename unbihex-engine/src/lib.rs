@@ -1,6 +1,7 @@
 //! Unbihex core: routing, protocols and the TUN inbound. See `SPEC.md`.
 
 pub mod address;
+pub mod atomic;
 pub mod config;
 pub mod dispatcher;
 pub mod dns;
