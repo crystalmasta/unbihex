@@ -35,5 +35,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
     implementation("androidx.appcompat:appcompat:1.6.0")
     implementation("com.google.android.material:material:1.7.0")
+    // Issue #85: the QR scanner (ZXing, Apache 2.0; no Google services).
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation(project(":tauri-android"))
 }

@@ -4,6 +4,7 @@
 mod android_vpn;
 mod devmode;
 mod logs;
+mod qr;
 #[cfg(windows)]
 mod single_instance;
 
@@ -464,6 +465,41 @@ async fn add_input(app: AppHandle, state: State<'_, AppState>, text: String) -> 
     let r = state.client.add_input(&text).await.map_err(err);
     notify(&app);
     r
+}
+
+/// Issue #85: a server link or subscription address as an SVG QR code.
+#[tauri::command]
+fn qr_svg(text: String) -> Result<String, String> {
+    crate::qr::to_svg(&text)
+}
+
+/// Issue #85: the QR code texts of a picture (base64 of its file).
+#[tauri::command]
+async fn qr_decode(data: String) -> Result<Vec<String>, String> {
+    let bytes = unbihex_client_core::links::b64_decode(&data)
+        .ok_or("картинка повреждена".to_string())?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::qr::decode(&bytes)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Issue #85: a QR code from the camera (Android); `None` when cancelled.
+#[tauri::command]
+async fn scan_qr(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_unbihex_vpn::UnbihexVpnExt;
+        let result = tauri::async_runtime::spawn_blocking(move || app.unbihex_vpn().scan_qr()).await;
+        result.map_err(err)?.map_err(err)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("сканер QR-кода есть только на Android".into())
+    }
 }
 
 #[tauri::command]
@@ -1523,6 +1559,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             add_input,
+            qr_svg,
+            qr_decode,
+            scan_qr,
             update_subscription,
             update_all,
             edit_subscription,

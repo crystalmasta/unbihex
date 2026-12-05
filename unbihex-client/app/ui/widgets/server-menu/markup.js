@@ -13,6 +13,7 @@ export const serverMenuMarkup = `<dialog id="dlg-server">
         <button type="button" class="btn" id="srv-untrust">Сбросить доверенный сертификат</button>
         <button type="button" class="btn" id="srv-auto"></button>
         <div class="menu-sub" id="srv-tpls"></div>
+        <button type="button" class="btn" id="srv-qr">QR-код…</button>
         <button type="button" class="btn" id="srv-copy">Копировать название</button>
         <button type="button" class="btn danger" id="srv-del">Удалить</button>
       </div>

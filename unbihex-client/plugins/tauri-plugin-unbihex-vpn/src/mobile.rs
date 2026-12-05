@@ -118,6 +118,19 @@ impl<R: Runtime> UnbihexVpn<R> {
             .map_err(Into::into)
     }
 
+    /// Android: scans a QR code with the camera; `None` when cancelled (issue #85).
+    #[cfg(target_os = "android")]
+    pub fn scan_qr(&self) -> crate::Result<Option<String>> {
+        #[derive(serde::Deserialize)]
+        struct Scanned {
+            text: Option<String>,
+        }
+        self.0
+            .run_mobile_plugin::<Scanned>("scanQr", ())
+            .map(|s| s.text)
+            .map_err(Into::into)
+    }
+
     /// Android (developer mode): copies the report file `path` into the tree
     /// `uri` and deletes the tree's oldest `unbihex-report-*.jsonl` beyond `keep`.
     #[cfg(target_os = "android")]

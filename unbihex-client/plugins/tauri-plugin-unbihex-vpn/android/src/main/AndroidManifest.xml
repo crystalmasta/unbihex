@@ -48,5 +48,8 @@
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/unbihex_files" />
         </provider>
+        <!-- The QR scanner (issue #85) follows the phone's orientation instead of landscape only. -->
+        <activity android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor" tools:replace="screenOrientation" />
     </application>
 </manifest>

@@ -1,12 +1,14 @@
 // "Добавить": a subscription link, server links or a config file of another client.
 import { addInput } from "../../shared/api/index.js";
 import { $, emit, onDataClick } from "../../shared/lib/index.js";
-import { refresh } from "../../shared/model/index.js";
+import { refresh, store } from "../../shared/model/index.js";
 import { mountDialog, toast } from "../../shared/ui/index.js";
+import { readQrFromFile, scanQrWithCamera } from "../qr-code/index.js";
 import { addDialogMarkup } from "./markup.js";
 
 export function openAddDialog() {
   $("#add-text").value = "";
+  $("#add-qr-scan").hidden = !(store.S && store.S.platform === "android");
   $("#dlg-add").showModal();
 }
 
@@ -41,6 +43,35 @@ export function mountAddInput() {
     }
   });
   $("#add-submit").addEventListener("click", submit);
+  mountQrInput();
+}
+
+// QR codes (issue #85): their text goes into the field, "Добавить" adds it as usual.
+function mountQrInput() {
+  const append = (text) => {
+    const area = $("#add-text");
+    const old = area.value.trim();
+    area.value = old ? `${old}\n${text}` : text;
+  };
+  $("#add-qr-image").addEventListener("click", () => $("#add-qr-file").click());
+  $("#add-qr-file").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      append(await readQrFromFile(file));
+    } catch (err) {
+      toast(String(err && err.message ? err.message : err), "error");
+    }
+  });
+  $("#add-qr-scan").addEventListener("click", async () => {
+    try {
+      const text = await scanQrWithCamera();
+      if (text) append(text);
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  });
 }
 
 async function submit() {

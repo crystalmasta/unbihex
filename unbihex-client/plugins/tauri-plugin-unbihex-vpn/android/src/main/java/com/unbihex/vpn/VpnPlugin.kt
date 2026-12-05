@@ -23,6 +23,8 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.journeyapps.barcodescanner.ScanIntentResult
+import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONArray
 import java.io.File
 
@@ -268,6 +270,27 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("Нет доступа к папке: ${e.message}")
                 return
             }
+        }
+        invoke.resolve(res)
+    }
+
+    /** Issue #85: a QR code from the camera (ZXing), `{text}`; no text when cancelled. */
+    @Command
+    fun scanQr(invoke: Invoke) {
+        val options = ScanOptions()
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt("Наведите камеру на QR-код")
+            .setBeepEnabled(false)
+            .setOrientationLocked(false)
+        startActivityForResult(invoke, options.createScanIntent(activity), "onQrScanned")
+    }
+
+    @ActivityCallback
+    fun onQrScanned(invoke: Invoke, result: ActivityResult) {
+        val scanned = ScanIntentResult.parseActivityResult(result.resultCode, result.data)
+        val res = JSObject()
+        if (scanned.contents != null) {
+            res.put("text", scanned.contents)
         }
         invoke.resolve(res)
     }

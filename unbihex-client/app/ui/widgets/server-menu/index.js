@@ -8,6 +8,7 @@ import { toggleAuto, toggleTemplateServer } from "../../features/auto-select/ind
 import { openTrustDialog, resetTrust } from "../../features/trust-cert/index.js";
 import { openViaDialog } from "../../features/server-via/index.js";
 import { openFpDialog } from "../../features/fingerprint/index.js";
+import { openQrDialog } from "../../features/qr-code/index.js";
 import { removeServer } from "../../features/remove-server/index.js";
 import { selectServer } from "../../features/select-server/index.js";
 import { openTemplateDialog } from "../../features/template-edit/index.js";
@@ -81,6 +82,12 @@ export function mountServerMenu() {
     }
   });
   $("#srv-del").addEventListener("click", () => serverMenuAction(removeServer));
+  $("#srv-qr").addEventListener("click", () => {
+    serverMenuAction((id) => {
+      const s = findServer(id);
+      if (s) openQrDialog(s.name, s.link);
+    });
+  });
   $("#srv-copy").addEventListener("click", () => copyText($("#srv-name").textContent));
   $("#srv-close").addEventListener("click", () => $("#dlg-server").close());
 }
