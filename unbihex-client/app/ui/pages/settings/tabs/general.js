@@ -5,8 +5,8 @@ export const generalMarkup = `          <fieldset data-tab="general">
             <label class="check"><input name="check_updates" type="checkbox" /> <span>Проверять обновления автоматически</span></label>
             <div class="form-actions">
               <button type="button" class="btn" id="update-check">Проверить сейчас</button>
-              <p class="hint" id="update-status"></p>
             </div>
+            <p class="hint" id="update-status"></p>
             <div class="update-box" id="update-box" hidden>
               <div class="update-title" id="update-title"></div>
               <pre class="update-notes" id="update-notes"></pre>
