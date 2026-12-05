@@ -68,10 +68,8 @@ pub fn owner(dir: &Path) -> unbihex_client_core::Result<&'static Owner> {
     static WATCH: std::sync::Once = std::sync::Once::new();
     WATCH.call_once(|| {
         let journal = owner.client.controller.journal.clone();
-        owner.client.controller.journal.set_owner_lookup(Arc::new(ServiceOwners {
-            journal: Arc::downgrade(&journal),
-            noted: std::sync::atomic::AtomicBool::new(false),
-        }));
+        let lookup = ServiceOwners { journal: Arc::downgrade(&journal) };
+        journal.set_owner_lookup(Arc::new(lookup));
         let client = owner.client.clone();
         tauri::async_runtime::spawn(async move { client.run_whitelist(whitelist_event).await });
     });
@@ -155,20 +153,59 @@ pub fn clear() {
 /// failure of a run goes into the journal once, so a report says why names are missing.
 struct ServiceOwners {
     journal: std::sync::Weak<unbihex_client_core::devlog::Journal>,
-    noted: std::sync::atomic::AtomicBool,
+}
+
+/// The current run's owner problem is in the journal already; reset per run.
+static OWNERS_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Connections asked about in the current run, and how many got a name.
+static OWNERS_ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static OWNERS_FOUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Unanswered connections in a run before the journal says the system names none.
+const OWNERS_SILENT: u32 = 10;
+
+/// A new run: its own counts and its own note.
+fn reset_owner_notes() {
+    use std::sync::atomic::Ordering::Relaxed;
+    OWNERS_NOTED.store(false, Relaxed);
+    OWNERS_ASKED.store(0, Relaxed);
+    OWNERS_FOUND.store(0, Relaxed);
 }
 
 impl unbihex_client_core::devlog::OwnerLookup for ServiceOwners {
     fn owners(&self, queries: &[unbihex_client_core::devlog::OwnerQuery]) -> Vec<Option<String>> {
-        let (names, problem) = match ask_service(queries) {
-            Ok((names, error)) if names.len() != queries.len() => {
-                (Vec::new(), Some(error.unwrap_or_else(|| "неверный ответ VPN-сервиса".into())))
-            }
+        use std::sync::atomic::Ordering::Relaxed;
+        let (names, uids, mut problem) = match ask_service(queries) {
+            Ok((names, _, error)) if names.len() != queries.len() => (
+                Vec::new(),
+                Vec::new(),
+                Some(error.unwrap_or_else(|| "неверный ответ VPN-сервиса".into())),
+            ),
             Ok(answer) => answer,
-            Err(e) => (Vec::new(), Some(e)),
+            Err(e) => (Vec::new(), Vec::new(), Some(e)),
         };
+        if !names.is_empty() {
+            let found = names.iter().filter(|n| n.is_some()).count() as u32;
+            let before = OWNERS_ASKED.fetch_add(queries.len() as u32, Relaxed);
+            let found = OWNERS_FOUND.fetch_add(found, Relaxed) + found;
+            // Silent misses: say so once enough of them pile up, with one example.
+            if problem.is_none() && found == 0 && before + queries.len() as u32 >= OWNERS_SILENT {
+                let q = &queries[0];
+                let dst = q.dst.map_or_else(|| "?".to_owned(), |d| d.to_string());
+                let answer = match uids.first() {
+                    Some(uid) if *uid >= 0 => format!("uid {uid}, но имя приложения не найдено"),
+                    Some(uid) => format!("uid {uid}"),
+                    None => "без uid".to_owned(),
+                };
+                problem = Some(format!(
+                    "система не назвала владельца ни одного из {} соединений, например {} {} → {dst}: {answer}",
+                    before + queries.len() as u32,
+                    if q.udp { "udp" } else { "tcp" },
+                    q.src,
+                ));
+            }
+        }
         if let Some(problem) = problem
-            && !self.noted.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && !OWNERS_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed)
             && let Some(journal) = self.journal.upgrade()
         {
             journal.note("journal", &format!("Приложение соединения не определяется: {problem}"));
@@ -177,18 +214,24 @@ impl unbihex_client_core::devlog::OwnerLookup for ServiceOwners {
     }
 }
 
-/// The service's answer: one name (or `None`) per query, and its first problem.
+/// Names, the system's uids and the first problem, one name and uid per query.
+type ServiceAnswer = (Vec<Option<String>>, Vec<i32>, Option<String>);
+
+/// The service's answer: one name (or `None`) and the system's uid per query, and its first problem.
 fn ask_service(
     queries: &[unbihex_client_core::devlog::OwnerQuery],
-) -> Result<(Vec<Option<String>>, Option<String>), String> {
+) -> Result<ServiceAnswer, String> {
     #[derive(serde::Deserialize)]
     struct Answer {
         names: Vec<Option<String>>,
         #[serde(default)]
+        uids: Vec<i32>,
+        #[serde(default)]
         error: Option<String>,
     }
     let Some((vm, service)) = OWNER.get().and_then(|o| o.service.lock().clone()) else {
-        return Err("VPN-сервис не запущен".into());
+        // Between runs: not a problem worth the run's one note.
+        return Ok((vec![None; queries.len()], Vec::new(), None));
     };
     let items = serde_json::to_string(queries).map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread_permanently().map_err(|e| e.to_string())?;
@@ -209,7 +252,7 @@ fn ask_service(
         format!("вызов VPN-сервиса: {e}")
     })?;
     let answer: Answer = serde_json::from_str(&answer).map_err(|e| e.to_string())?;
-    Ok((answer.names, answer.error))
+    Ok((answer.names, answer.uids, answer.error))
 }
 
 /// The VPN service closes its end of the stop pipe when the VPN goes away without
@@ -324,18 +367,24 @@ fn start(
         });
         let tun = tun.ok_or("VPN-сервис не вернул TUN")?;
         let signal = signal.ok_or("VPN-сервис не вернул stop pipe")?;
-        owner
+        // Before the engine starts: its first connections already ask for owners.
+        if let (Ok(vm), Ok(service)) = (env.get_java_vm(), env.new_global_ref(&service)) {
+            *owner.service.lock() = Some((Arc::new(vm), service));
+            reset_owner_notes();
+        }
+        if let Err(e) = owner
             .client
             .controller
             .connect_tun_fd_with_dns(&servers, &settings, &geo, tun.as_raw_fd(), None, &dns)
             .await
-            .map_err(|e| e.to_string())?;
+        {
+            *owner.service.lock() = None;
+            return Err(e.to_string());
+        }
         if !current(env, &service, generation).unwrap_or(false) {
+            *owner.service.lock() = None;
             owner.client.disconnect().await;
             return Err("запуск VPN отменён".into());
-        }
-        if let (Ok(vm), Ok(service)) = (env.get_java_vm(), env.new_global_ref(&service)) {
-            *owner.service.lock() = Some((Arc::new(vm), service));
         }
         activate(generation as u64, signal.into());
         notify(owner);

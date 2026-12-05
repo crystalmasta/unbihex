@@ -7,3 +7,6 @@ dist/
 *.aab
 *.jks
 *.keystore
+
+# local gemma tasks
+.gemma/
