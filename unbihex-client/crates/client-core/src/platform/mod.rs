@@ -170,6 +170,25 @@ fn pick_uplink(adapters: &[Adapter], default: Option<u32>) -> Result<usize, Opti
     }
 }
 
+/// The adapter `index` is still an uplink with the same IPv4 gateway (when one is given).
+fn uplink_alive_in(adapters: &[Adapter], index: u32, gateway_v4: Option<Ipv4Addr>) -> bool {
+    adapters
+        .iter()
+        .any(|a| a.index == index && a.is_uplink() && gateway_v4.is_none_or(|g| a.gateway_v4.contains(&g)))
+}
+
+/// The uplink a TUN session went out through is still there (issue #86).
+pub fn uplink_alive(index: u32, gateway_v4: Option<Ipv4Addr>) -> bool {
+    let adapters: Vec<Adapter> = netdev::get_interfaces().iter().map(Adapter::from_iface).collect();
+    uplink_alive_in(&adapters, index, gateway_v4)
+}
+
+/// Some real uplink is up: Wi-Fi or Ethernet with a gateway.
+pub fn uplink_available() -> bool {
+    let adapters: Vec<Adapter> = netdev::get_interfaces().iter().map(Adapter::from_iface).collect();
+    adapters.iter().any(Adapter::is_uplink)
+}
+
 /// Whether the system can give the TUN an IPv6 address.
 pub fn ipv6_available() -> bool {
     os::ipv6_available()
@@ -1122,5 +1141,20 @@ mod tests {
         assert_eq!(pick_uplink(&ppp, Some(7)), Ok(0));
         let ours = [adapter(50, crate::plan::TUN_NAME, "Wintun Userspace Tunnel", &[])];
         assert!(matches!(pick_uplink(&ours, Some(50)), Err(None)));
+    }
+
+    #[test]
+    fn uplink_follows_the_dock() {
+        let eth = adapter(12, "Ethernet", "Realtek USB GbE Family Controller", &[[192, 168, 1, 1]]);
+        let wifi = adapter(3, "Беспроводная сеть", "Realtek RTL8852BE WiFi 6", &[[10, 255, 100, 1]]);
+        let gw = Some(Ipv4Addr::new(192, 168, 1, 1));
+        assert!(uplink_alive_in(&[eth.clone(), wifi.clone()], 12, gw));
+        assert!(!uplink_alive_in(std::slice::from_ref(&wifi), 12, gw));  // undocked: the adapter is gone
+        let mut down = eth.clone();
+        down.up = false;
+        assert!(!uplink_alive_in(&[down, wifi.clone()], 12, gw));  // the cable is out
+        let other = adapter(12, "Ethernet", "Realtek USB GbE Family Controller", &[[172, 16, 0, 1]]);
+        assert!(!uplink_alive_in(&[other], 12, gw));  // same port, another network
+        assert!(uplink_alive_in(&[eth], 12, None));
     }
 }

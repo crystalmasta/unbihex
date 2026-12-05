@@ -90,6 +90,9 @@ struct Running {
     info: ConnectionInfo,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     routes: Option<crate::platform::RouteGuard>,
+    /// Desktop TUN: the adapter (index) and IPv4 gateway the session goes out through.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    uplink: Option<(u32, Option<std::net::Ipv4Addr>)>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     proxy: Option<crate::platform::ProxyGuard>,
 }
@@ -186,6 +189,13 @@ impl Controller {
     /// Whether the engine is running.
     pub async fn is_connected(&self) -> bool {
         self.running.lock().await.is_some()
+    }
+
+    /// Desktop TUN with system routes: the adapter index and IPv4 gateway the
+    /// session went out through; `None` otherwise (issue #86).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub async fn tun_uplink(&self) -> Option<(u32, Option<std::net::Ipv4Addr>)> {
+        self.running.lock().await.as_ref().and_then(|r| r.uplink)
     }
 
     /// The connected server as a way for the app's own requests (subscriptions
@@ -328,6 +338,7 @@ impl Controller {
                         return Err(e);
                     }
                 };
+                let uplink_id = uplink.as_ref().map(|u| (u.binding.index, u.gateway_v4));
                 self.set_ping_env(PingEnv {
                     binding: uplink.map(|u| u.binding),
                     protect: None,
@@ -339,6 +350,7 @@ impl Controller {
                     instance: Some(instance),
                     info,
                     routes,
+                    uplink: uplink_id,
                     proxy: None,
                 }
             }
@@ -368,6 +380,7 @@ impl Controller {
                     instance: Some(instance),
                     info,
                     routes: None,
+                    uplink: None,
                     proxy,
                 }
             }
@@ -468,6 +481,8 @@ impl Controller {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             routes: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            uplink: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             proxy: None,
         });
         Ok(info)
@@ -529,6 +544,8 @@ impl Controller {
             info: info.clone(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             routes: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            uplink: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             proxy: None,
         });

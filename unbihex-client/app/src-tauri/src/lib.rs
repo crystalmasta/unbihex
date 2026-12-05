@@ -1375,6 +1375,59 @@ fn start_whitelist_watch(app: AppHandle) {
     });
 }
 
+/// Desktop TUN (issue #86): the adapter the session goes out through is gone
+/// (undocked, another Wi-Fi): reconnect over the network there is now.
+#[cfg(desktop)]
+fn start_uplink_watch(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let state = app.state::<AppState>();
+
+            let Some((index, gateway)) = state.client.controller.tun_uplink().await else {
+                continue;
+            };
+
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                (unbihex_client_core::platform::uplink_alive(index, gateway), unbihex_client_core::platform::uplink_available())
+            })
+            .await;
+
+            let (alive, available) = match result {
+                Ok(tuple) => tuple,
+                Err(_) => continue,
+            };
+
+            if alive || !available {
+                continue;
+            }
+
+            let Ok(_op) = state.op.try_lock() else {
+                continue;
+            };
+
+            if state.client.controller.tun_uplink().await != Some((index, gateway)) {
+                continue;
+            }
+
+            tracing::info!("the network adapter is gone; reconnecting over the new network");
+            do_disconnect(&app, &state.client).await;
+
+            match do_connect(&app, &state.client).await {
+                Ok(_) => {
+                    let _ = app.emit("toast", "Сеть сменилась — VPN переподключён");
+                }
+                Err(e) => {
+                    tracing::warn!("reconnect after a network change: {e}");
+                    let _ = app.emit("toast", format!("Сеть сменилась, переподключиться не удалось: {e}"));
+                }
+            }
+
+            notify(&app);
+        }
+    });
+}
+
 fn start_background(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1554,6 +1607,8 @@ pub fn run() {
             start_update_checks(app.handle().clone());
             #[cfg(not(target_os = "android"))]
             start_whitelist_watch(app.handle().clone());
+            #[cfg(desktop)]
+            start_uplink_watch(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
