@@ -7,6 +7,7 @@ pub mod direct;
 pub mod fingerprint;
 pub mod fragment;
 pub mod grpc;
+pub(crate) mod h3conn;
 pub mod hysteria2;
 pub mod naive;
 pub(crate) mod mux;

@@ -51,3 +51,4 @@ expect_used = "warn"
 rustls = { path = "../unbihex-engine/vendor/rustls" }
 ipstack = { path = "../unbihex-engine/vendor/ipstack" }
 h2 = { path = "../unbihex-engine/vendor/h2" }
+h3 = { path = "../unbihex-engine/vendor/h3" }

@@ -3,7 +3,7 @@
 
 // By dubr1k (github.com/dubr1k), PR #33.
 
-mod chain_socket;
+pub(crate) mod chain_socket;
 mod protocol;
 mod salamander;
 

@@ -1,18 +1,12 @@
 //! NaiveProxy links: `naive+https://user:pass@host[:443][/]?padding=…&sni=…#name`
-//! (the format of NekoBox and Shadowrocket; SPEC §5.4, §11.17). `naive+quic://`
-//! (HTTP/3) is not supported yet.
+//! (the format of NekoBox and Shadowrocket; SPEC §5.4, §11.17); `naive+quic://`
+//! is the same over HTTP/3.
 
 use super::{decode, host_port, split_parts};
 use crate::config::{NaiveConfig, OutboundConfig, Secret};
 use crate::error::{Error, Result};
 
-pub(super) fn parse_quic() -> Result<OutboundConfig> {
-    Err(Error::Unsupported(
-        "naive: naive+quic:// (HTTP/3) is not supported yet; use naive+https://".into(),
-    ))
-}
-
-pub(super) fn parse(rest: &str, tag: &str) -> Result<OutboundConfig> {
+pub(super) fn parse(rest: &str, tag: &str, quic: bool) -> Result<OutboundConfig> {
     let (body, query) = split_parts(rest);
     let body = body.trim_end_matches('/');
     let (userinfo, endpoint) = body
@@ -36,6 +30,7 @@ pub(super) fn parse(rest: &str, tag: &str) -> Result<OutboundConfig> {
         certificates: Vec::new(),
         padding: true,
         fingerprint: None,
+        quic,
     };
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
@@ -102,16 +97,12 @@ mod tests {
             (n.sni.as_deref(), n.fingerprint.as_deref(), n.padding),
             (Some("cdn.example"), Some("firefox"), false)
         );
-        for bad in [
-            "naive+quic://u:p@h.example:443",
-            "naive+https://u:p@h.example?insecure=1",
-        ] {
-            let e = parse_link(bad, "p").unwrap_err();
-            assert!(
-                matches!(e, crate::error::Error::Unsupported(_)),
-                "{bad}: {e}"
-            );
-        }
+        let OutboundConfig::Naive(q) = parse_link("naive+quic://u:p@h.example:8443#Q", "p").unwrap() else {
+            panic!("not naive")
+        };
+        assert!(q.quic && q.port == 8443);
+        let e = parse_link("naive+https://u:p@h.example?insecure=1", "p").unwrap_err();
+        assert!(matches!(e, crate::error::Error::Unsupported(_)), "{e}");
         assert!(parse_link("naive+https://h.example", "p").is_err());
     }
 }

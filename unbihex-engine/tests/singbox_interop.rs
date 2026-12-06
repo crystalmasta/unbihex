@@ -233,6 +233,7 @@ async fn naive_against_sing_box() {
         certificates: vec![base64::engine::general_purpose::STANDARD.encode(ck.cert.der())],
         padding: true,
         fingerprint: None,
+        quic: false,
     };
     let build = |cfg: &NaiveConfig| {
         let server = ServerEndpoint {

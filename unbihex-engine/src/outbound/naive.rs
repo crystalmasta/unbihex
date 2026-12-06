@@ -79,6 +79,8 @@ pub struct NaiveOutbound {
     auth: http::HeaderValue,
     padding: bool,
     conn: Mutex<Option<Arc<Conn>>>,
+    /// `quic: true`: every flow is an HTTP/3 CONNECT instead.
+    h3: Option<super::h3conn::H3Client>,
 }
 
 impl NaiveOutbound {
@@ -104,6 +106,16 @@ impl NaiveOutbound {
             // Chrome unless set: NaiveProxy is Chromium's own network stack.
             fingerprint: Some(cfg.fingerprint.clone().unwrap_or_else(|| "chrome".into())),
         };
+        let h3 = match cfg.quic {
+            true => Some(super::h3conn::H3Client::new(
+                "naive",
+                server.clone(),
+                sockets.clone(),
+                sni.clone(),
+                TlsClient::quic_with_trust(&tls_cfg, &sni, cfg.trust_roots()?, None)?,
+            )?),
+            false => None,
+        };
         let tls = TlsClient::with_trust(&tls_cfg, &sni, cfg.trust_roots()?, None)?;
         let creds = format!("{}:{}", cfg.username.expose(), cfg.password.expose());
         let mut auth = http::HeaderValue::from_str(&format!(
@@ -121,6 +133,7 @@ impl NaiveOutbound {
             auth,
             padding: cfg.padding,
             conn: Mutex::new(None),
+            h3,
         })
     }
 
@@ -234,6 +247,30 @@ impl NaiveOutbound {
     }
 }
 
+impl NaiveOutbound {
+    /// One CONNECT over HTTP/3: the same headers, answer and padding as over HTTP/2.
+    async fn request_h3(&self, h3: &super::h3conn::H3Client, authority: &str) -> Result<BoxStream> {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::PROXY_AUTHORIZATION, self.auth.clone());
+        if self.padding {
+            let value = http::HeaderValue::from_str(&padding_header())
+                .map_err(|_| Error::protocol("naive: invalid padding header"))?;
+            headers.insert("padding", value);
+        }
+        let (resp, io) = h3.connect(authority, &headers, CONNECT_TIMEOUT).await?;
+        match resp.status() {
+            http::StatusCode::OK => {
+                let padded = self.padding && resp.headers().contains_key("padding");
+                Ok(if padded { Box::new(Padded::new(io)) } else { Box::new(io) })
+            }
+            http::StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
+                Err(Error::protocol("naive: wrong user name or password (407)"))
+            }
+            s => Err(Error::protocol(format!("naive: the server refused {authority}: {s}"))),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl Outbound for NaiveOutbound {
     fn tag(&self) -> &str {
@@ -246,6 +283,9 @@ impl Outbound for NaiveOutbound {
 
     async fn connect_tcp(&self, sess: &Session) -> Result<BoxStream> {
         let authority = authority(&sess.target);
+        if let Some(h3) = &self.h3 {
+            return self.request_h3(h3, &authority).await;
+        }
         let mut retried = false;
         loop {
             let conn = self.conn().await?;

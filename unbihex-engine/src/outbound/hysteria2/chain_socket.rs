@@ -21,7 +21,7 @@ use crate::error::{Error, Result};
 use crate::outbound::PacketStream;
 
 /// What QUIC needs a datagram path to carry whole (RFC 9000 §14).
-pub(super) const QUIC_MIN_PAYLOAD: usize = 1200;
+pub(crate) const QUIC_MIN_PAYLOAD: usize = 1200;
 /// Datagrams queued towards the hop (quinn to the hop).
 const TX_QUEUE: usize = 32;
 /// Datagrams queued from the hop (the hop to quinn).
@@ -35,7 +35,7 @@ const NAME_PEER: Ipv4Addr = Ipv4Addr::new(240, 0, 0, 1);
 /// The address quinn sees for the chained server `host:port`: the IP literal if
 /// it is one, else a reserved one. It is never a destination: `try_send`
 /// ignores it, and it is what incoming datagrams are said to come from.
-pub(super) fn virtual_peer(host: &str, port: u16) -> SocketAddr {
+pub(crate) fn virtual_peer(host: &str, port: u16) -> SocketAddr {
     let ip = host
         .trim_matches(['[', ']'])
         .parse::<IpAddr>()
@@ -75,7 +75,7 @@ impl Shared {
 /// [`AsyncUdpSocket`] over a [`PacketStream`]. Dropping it ends the pumps and
 /// drops the stream, which closes the flow on the hop.
 #[derive(Debug)]
-pub(super) struct ChainUdpSocket {
+pub(crate) struct ChainUdpSocket {
     tx: mpsc::Sender<Bytes>,
     rx: Mutex<mpsc::Receiver<Bytes>>,
     virt: SocketAddr,
@@ -89,7 +89,7 @@ impl ChainUdpSocket {
     /// Starts the pumps over `stream`. `overhead` is what the caller adds to each
     /// QUIC packet (Salamander's salt): the hop must carry packets of
     /// `1200 + overhead` bytes, or QUIC cannot start. Needs a Tokio runtime.
-    pub(super) fn new(
+    pub(crate) fn new(
         stream: Box<dyn PacketStream>,
         virt: SocketAddr,
         overhead: usize,

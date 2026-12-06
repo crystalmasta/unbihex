@@ -35,6 +35,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 rustls = { path = "../unbihex-engine/vendor/rustls" }
 ipstack = { path = "../unbihex-engine/vendor/ipstack" }
 h2 = { path = "../unbihex-engine/vendor/h2" }
+h3 = { path = "../unbihex-engine/vendor/h3" }
 
 [profile.release]
 lto = "thin"

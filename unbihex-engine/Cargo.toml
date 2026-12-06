@@ -110,7 +110,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # (vendor/ipstack/UNBIHEX-PATCH.md); same rule.
 # h2 0.4.20 with an opt-in refill of the empty DATA frame allowance, for TrustTunnel
 # (vendor/h2/UNBIHEX-PATCH.md); same rule.
+# h3 0.0.8 with a plain CONNECT that carries no :scheme and :path, for NaiveProxy and
+# TrustTunnel over HTTP/3 (vendor/h3/UNBIHEX-PATCH.md); same rule.
 [patch.crates-io]
 rustls = { path = "vendor/rustls" }
 ipstack = { path = "vendor/ipstack" }
 h2 = { path = "vendor/h2" }
+h3 = { path = "vendor/h3" }

@@ -52,6 +52,21 @@ impl TlsClient {
         Ok(Self::build(&cfg, default_sni, extra_roots, &Trust::default())?.config)
     }
 
+    /// QUIC (HTTP/3) with [`TlsClient::with_trust`]'s rules: only `roots` when
+    /// there are any, the certificate checked against `verify_name` while `cfg.sni`
+    /// is sent. ALPN `h3`; QUIC has no browser ClientHello here (rustls's own).
+    pub(crate) fn quic_with_trust(
+        cfg: &TlsConfig,
+        default_sni: &str,
+        roots: Vec<CertificateDer<'static>>,
+        verify_name: Option<&str>,
+    ) -> Result<Arc<ClientConfig>> {
+        let mut cfg = cfg.clone();
+        cfg.fingerprint = Some("none".into());
+        cfg.alpn = vec!["h3".into()];
+        Ok(Self::with_trust(&cfg, default_sni, roots, verify_name)?.config)
+    }
+
     /// Builds a client trusting the bundled WebPKI roots.
     pub fn new(cfg: &TlsConfig, default_sni: &str) -> Result<TlsClient> {
         Self::build(cfg, default_sni, Vec::new(), &Trust::default())

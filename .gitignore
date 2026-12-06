@@ -10,3 +10,6 @@ dist/
 
 # local gemma tasks
 .gemma/
+
+# local model tasks (local-coder)
+.coder/

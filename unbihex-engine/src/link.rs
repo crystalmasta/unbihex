@@ -31,9 +31,9 @@ pub fn parse_link(url: &str, tag: &str) -> Result<OutboundConfig> {
     } else if strip_scheme(url, "tt://").is_some() {
         tt::parse(url, tag)
     } else if let Some(rest) = strip_scheme(url, "naive+https://") {
-        naive::parse(rest, tag)
-    } else if strip_scheme(url, "naive+quic://").is_some() {
-        naive::parse_quic()
+        naive::parse(rest, tag, false)
+    } else if let Some(rest) = strip_scheme(url, "naive+quic://") {
+        naive::parse(rest, tag, true)
     } else if let Some(rest) = strip_scheme(url, "ss://") {
         parse_ss(rest, tag)
     } else if let Some(rest) =

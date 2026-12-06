@@ -112,6 +112,8 @@ pub struct TrustTunnelOutbound {
     has_ipv6: bool,
     conn: Mutex<Option<Arc<Conn>>>,
     udp: Mutex<Option<Arc<UdpMux>>>,
+    /// `quic: true`: every stream is an HTTP/3 CONNECT instead.
+    h3: Option<super::h3conn::H3Client>,
 }
 
 impl TrustTunnelOutbound {
@@ -134,6 +136,21 @@ impl TrustTunnelOutbound {
             fingerprint: cfg.fingerprint.clone(),
         };
         let verify_name = sni.is_some().then_some(cfg.hostname.as_str());
+        let h3 = match cfg.quic {
+            true => {
+                if cfg.fragment.is_some() {
+                    tracing::warn!("trusttunnel {}: fragment does not apply to HTTP/3 (QUIC)", cfg.tag);
+                }
+                Some(super::h3conn::H3Client::new(
+                    "trusttunnel",
+                    server.clone(),
+                    sockets.clone(),
+                    sni.clone().unwrap_or_else(|| cfg.hostname.clone()),
+                    TlsClient::quic_with_trust(&tls_cfg, &cfg.hostname, cfg.trust_roots()?, verify_name)?,
+                )?)
+            }
+            false => None,
+        };
         let tls = TlsClient::with_trust(&tls_cfg, &cfg.hostname, cfg.trust_roots()?, verify_name)?;
         let creds = format!("{}:{}", cfg.username.expose(), cfg.password.expose());
         let mut auth = http::HeaderValue::from_str(&format!(
@@ -152,6 +169,7 @@ impl TrustTunnelOutbound {
             has_ipv6: cfg.has_ipv6,
             conn: Mutex::new(None),
             udp: Mutex::new(None),
+            h3,
         })
     }
 
@@ -221,12 +239,15 @@ impl TrustTunnelOutbound {
     }
 
     /// Opens a CONNECT stream; a connection that fails it is replaced once.
-    async fn open(&self, authority: &str, user_agent: &str) -> Result<H2Io> {
+    async fn open(&self, authority: &str, user_agent: &str) -> Result<BoxStream> {
+        if let Some(h3) = &self.h3 {
+            return self.open_h3(h3, authority, user_agent).await;
+        }
         let mut retried = false;
         loop {
             let conn = self.conn().await?;
             match self.request(&conn, authority, user_agent).await {
-                Ok(io) => return Ok(io),
+                Ok(io) => return Ok(Box::new(io)),
                 Err(Attempt::Refused(e)) => return Err(e),
                 Err(Attempt::ConnectionFailed(e)) => {
                     conn.closed.store(true, Ordering::Relaxed);
@@ -284,6 +305,23 @@ impl TrustTunnelOutbound {
         }
     }
 
+    /// One CONNECT over HTTP/3: the same headers and answers as over HTTP/2.
+    async fn open_h3(&self, h3: &super::h3conn::H3Client, authority: &str, user_agent: &str) -> Result<BoxStream> {
+        let mut headers = http::HeaderMap::new();
+        let agent = http::HeaderValue::from_str(user_agent)
+            .map_err(|_| Error::protocol("trusttunnel: invalid user-agent"))?;
+        headers.insert(http::header::USER_AGENT, agent);
+        headers.insert(http::header::PROXY_AUTHORIZATION, self.auth.clone());
+        let (resp, io) = h3.connect(authority, &headers, CONNECT_TIMEOUT).await?;
+        match resp.status() {
+            http::StatusCode::OK => Ok(Box::new(io)),
+            http::StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
+                Err(Error::protocol("trusttunnel: wrong user name or password (407)"))
+            }
+            s => Err(Error::protocol(format!("trusttunnel: the endpoint refused {authority}: {s}"))),
+        }
+    }
+
     fn check_family(&self, target: &TargetAddr) -> Result<()> {
         if !self.has_ipv6 && matches!(target.addr, Address::Ip(IpAddr::V6(_))) {
             return Err(Error::Unsupported(
@@ -333,10 +371,7 @@ impl Outbound for TrustTunnelOutbound {
 
     async fn connect_tcp(&self, sess: &Session) -> Result<BoxStream> {
         self.check_family(&sess.target)?;
-        let io = self
-            .open(&authority(&sess.target), &platform_agent("unbihex"))
-            .await?;
-        Ok(Box::new(io))
+        self.open(&authority(&sess.target), &platform_agent("unbihex")).await
     }
 
     async fn connect_udp(&self, sess: &Session) -> Result<Box<dyn PacketStream>> {
@@ -949,6 +984,7 @@ mod tests {
             has_ipv6: false,
             fragment: None,
             fingerprint: None,
+            quic: false,
         };
         let server = ServerEndpoint {
             host: addr.ip().to_string(),

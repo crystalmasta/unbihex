@@ -180,9 +180,12 @@ pub(super) fn parse(url: &str, tag: &str) -> Result<OutboundConfig> {
             "skip_verification (certificate checks are never turned off)",
         ));
     }
-    if f.int(9, 1)? != 1 {
-        return Err(unsupported("HTTP/3 upstream"));
-    }
+    // 1 HTTP/2, 2 HTTP/3.
+    let quic = match f.int(9, 1)? {
+        1 => false,
+        2 => true,
+        _ => return Err(unsupported("an unknown upstream protocol")),
+    };
     if f.string(11)?.is_some() || f.string(15)?.is_some() {
         return Err(unsupported("client_random_prefix / client_random_auth_key"));
     }
@@ -220,6 +223,7 @@ pub(super) fn parse(url: &str, tag: &str) -> Result<OutboundConfig> {
         has_ipv6: f.flag(4, true)?,
         fragment: f.flag(10, false)?.then(FragmentConfig::default),
         fingerprint: None,
+        quic,
     };
     cfg.validate()?;
     Ok(OutboundConfig::Trusttunnel(cfg))
@@ -392,12 +396,21 @@ mod tests {
     }
 
     #[test]
+    fn protocol_2_is_http3() {
+        let base: [(u8, &[u8]); 4] = [(1, b"h"), (2, b"1.2.3.4:443"), (5, b"u"), (6, b"p")];
+        let mut f = base.to_vec();
+        assert!(!tt(&tlv(&f)).quic);
+        f.push((9, &[2]));
+        assert!(tt(&tlv(&f)).quic);
+    }
+
+    #[test]
     fn what_cannot_be_honoured_is_refused() {
         let base: [(u8, &[u8]); 4] = [(1, b"h"), (2, b"1.2.3.4:443"), (5, b"u"), (6, b"p")];
         for extra in [
             (0u8, &[3u8][..]),
             (7, &[1]),
-            (9, &[2]),
+            (9, &[3]),
             (11, b"a0b0/f0f0"),
             (15, b"00112233"),
             (8, b"not der"),

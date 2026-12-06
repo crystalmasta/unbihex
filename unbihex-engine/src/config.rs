@@ -859,6 +859,10 @@ pub struct TrustTunnelConfig {
     /// absent, `none` for rustls's own (easy to tell apart and block).
     #[serde(default)]
     pub fingerprint: Option<String>,
+    /// HTTP/3 over QUIC instead of HTTP/2 over TLS (ALPN `h3`). `fingerprint`
+    /// and `fragment` do not apply to QUIC.
+    #[serde(default)]
+    pub quic: bool,
 }
 
 impl TrustTunnelConfig {
@@ -933,6 +937,10 @@ pub struct NaiveConfig {
     /// [`TlsConfig::fingerprint`]: Chrome when absent.
     #[serde(default)]
     pub fingerprint: Option<String>,
+    /// HTTP/3 over QUIC instead of HTTP/2 over TLS (`naive+quic://`, sing-box
+    /// `quic: true`); `fingerprint` does not apply to QUIC.
+    #[serde(default)]
+    pub quic: bool,
 }
 
 impl NaiveConfig {
