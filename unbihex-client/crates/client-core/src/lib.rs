@@ -18,6 +18,7 @@ pub mod links;
 pub mod model;
 pub mod ping;
 pub mod plan;
+pub mod reach;
 pub mod redact;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod platform;

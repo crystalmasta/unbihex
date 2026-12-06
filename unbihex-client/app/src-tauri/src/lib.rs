@@ -375,6 +375,11 @@ async fn status(app: AppHandle, state: State<'_, AppState>) -> Result<Status, St
     // The window polls while it is open: whitelist checks once a minute.
     state.client.whitelist.touch_foreground();
     let status = state.client.status().await;
+    if status.connected {
+        // A request through the server when one is due (#68); gated inside.
+        let controller = state.client.controller.clone();
+        tauri::async_runtime::spawn(async move { controller.check_reach().await });
+    }
     #[cfg(desktop)]
     follow_tray_server(&app, &status);
     let _ = &app;

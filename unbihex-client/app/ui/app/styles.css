@@ -150,6 +150,8 @@ select option { background: var(--surface); color: var(--text); }
 .status-text { font-size: 20px; font-weight: 700; margin-top: 18px; }
 .connect-card[data-state=on] .status-text { color: var(--ok); }
 .status-sub { color: var(--muted); margin-top: 2px; min-height: 20px; }
+.status-reach { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.status-reach.bad { color: var(--bad); }
 /* Operator whitelists (#57): amber button and a label under the status. */
 .wl-badge {
   margin-top: 8px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;

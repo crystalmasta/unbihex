@@ -4,7 +4,7 @@ import { $, $$, esc, fmtBytes, fmtDuration } from "../../shared/lib/index.js";
 import { pingServers } from "../../shared/api/index.js";
 import { refresh, render, store } from "../../shared/model/index.js";
 import { fillSelect, setHtml, toast } from "../../shared/ui/index.js";
-import { pingHtml, pingUsesProtocol, pinging, selectedServer, serverDownText } from "../../entities/server/index.js";
+import { pingHtml, pingUsesProtocol, pinging, reachLine, selectedServer, serverDownText } from "../../entities/server/index.js";
 import { MODE_HINTS, ROUTING_HINTS } from "../../entities/settings/index.js";
 import { quotaHtml } from "../../entities/subscription/index.js";
 import { activeTemplate, templates } from "../../entities/template/index.js";
@@ -110,6 +110,14 @@ export function renderHome() {
   } else {
     $("#status-text").textContent = "Не подключено";
     $("#status-sub").textContent = sel ? "Нажмите, чтобы подключиться" : "Добавьте подписку и выберите сервер";
+  }
+  // Whether traffic gets through the server, apart from "Подключено" (#68).
+  const reach = st.connected && !busy ? reachLine(st.reach, Math.floor(Date.now() / 1000)) : null;
+  const reachEl = $("#status-reach");
+  reachEl.hidden = !reach;
+  if (reach) {
+    reachEl.textContent = reach.text;
+    reachEl.classList.toggle("bad", reach.bad);
   }
   $("#power").setAttribute("aria-label", st.connected ? "Отключить" : "Подключить");
 

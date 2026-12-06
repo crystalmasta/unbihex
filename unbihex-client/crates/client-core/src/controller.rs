@@ -57,6 +57,8 @@ pub struct Status {
     pub auto_server: Option<String>,
     /// The server (with auto-select, the whole group) does not answer; see [`crate::health`].
     pub server_down: Option<crate::health::ServerDown>,
+    /// Whether traffic gets through the server (issue #68); None when not connected.
+    pub reach: Option<crate::reach::ReachStatus>,
     /// The routing preset's categories are missing from the rule databases: its
     /// rules are not applied (see [`crate::plan::preset_warnings`]).
     pub geo_warnings: Vec<String>,
@@ -105,6 +107,8 @@ pub struct Controller {
     pub journal: Arc<crate::devlog::Journal>,
     /// The "server does not answer" detector, fed by the journal's event tap.
     pub health: Arc<crate::health::Health>,
+    /// Whether traffic gets through the server (issue #68).
+    pub reach: Arc<crate::reach::Reach>,
     running: tokio::sync::Mutex<Option<Running>>,
     ping_env: parking_lot::Mutex<PingEnv>,
 }
@@ -170,6 +174,7 @@ impl Controller {
         Controller {
             journal,
             health,
+            reach: Arc::default(),
             data_dir,
             running: tokio::sync::Mutex::new(None),
             ping_env: parking_lot::Mutex::new(PingEnv::default()),
@@ -206,6 +211,7 @@ impl Controller {
         let Some(instance) = guard.as_ref().and_then(|r| r.instance.as_ref()) else {
             return Ok(false);
         };
+        self.reach.network_changed();
         Ok(instance.set_network_dns(dns)?)
     }
 
@@ -264,8 +270,40 @@ impl Controller {
             direct_down: dd,
             auto_server,
             server_down: self.health.current(),
+            reach: {
+                self.reach.saw_download(pd, now_secs());
+                Some(self.reach.status())
+            },
             geo_warnings: Vec::new(),
         }
+    }
+
+    /// A request through the running proxy when one is due (issue #68); the
+    /// window's status polls call it, so it runs while someone looks. At most one
+    /// at a time, 10 s at most.
+    pub async fn check_reach(&self) {
+        let outbound = {
+            let guard = self.running.lock().await;
+            match guard.as_ref().and_then(|r| r.instance.as_ref()).and_then(|i| i.outbound("proxy")) {
+                Some(o) => o,
+                None => return,
+            }
+        };
+        if !self.reach.begin_check(now_secs()) {
+            return;
+        }
+        let probe = self.ping_env().probe;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::ping::probe_via(outbound.as_ref(), &probe),
+        )
+        .await;
+        let result = match result {
+            Ok(Ok(d)) => Ok(u32::try_from(d.as_millis()).unwrap_or(u32::MAX)),
+            Ok(Err(e)) => Err(crate::ping::describe_error(&e)),
+            Err(_) => Err("нет ответа за 10 с".into()),
+        };
+        self.reach.finish(now_secs(), result);
     }
 
     /// Desktop: starts the engine in the configured mode.
@@ -422,6 +460,7 @@ impl Controller {
     /// developer mode, the journal.
     async fn watch(&self, instance: &Instance, info: &ConnectionInfo) {
         self.health.begin(info, Some(instance.counters()));
+        self.reach.reset();
         self.journal.attach(instance.events(), info).await;
     }
 
@@ -575,6 +614,7 @@ impl Controller {
             }
             self.journal.detach().await;
             self.health.end();
+            self.reach.reset();
             if let Some(i) = r.instance {
                 crate::fakeip_store::save_from(&self.data_dir, &i);
                 i.shutdown().await;

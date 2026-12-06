@@ -219,6 +219,25 @@ async fn http_delay(server: &Server, env: &PingEnv, method: &str, url: &str) -> 
         .await?
         .pop()
         .ok_or_else(|| ClientError::State("нет выхода для проверки".into()))?;
+    request_via(outbound.as_ref(), method, &probe).await
+}
+
+/// Through the running engine's proxy (issue #68): the delay of a GET to the
+/// probe address, the fallback tried when the main one fails.
+pub async fn probe_via(outbound: &dyn unbihex_engine::outbound::Outbound, probe: &ProbeSpec) -> Result<Duration> {
+    first_answer(probe, |url| async move {
+        let probe = parse_probe_url(&url)?;
+        request_via(outbound, "GET", &probe).await
+    })
+    .await
+}
+
+/// GET or HEAD of `probe` through `outbound`: time until the HTTP status line arrives.
+async fn request_via(
+    outbound: &dyn unbihex_engine::outbound::Outbound,
+    method: &str,
+    probe: &ProbeUrl,
+) -> Result<Duration> {
     let target: TargetAddr = format!("{}:{}", probe.host, probe.port).parse()?;
     let tls = if probe.tls {
         let host = probe.host.trim_matches(['[', ']']);
@@ -249,7 +268,7 @@ async fn http_delay(server: &Server, env: &PingEnv, method: &str, url: &str) -> 
         Some(t) => Box::new(t.connect(stream).await?),
         None => stream,
     };
-    request_status(&mut stream, method, &probe).await?;
+    request_status(&mut stream, method, probe).await?;
     Ok(start.elapsed())
 }
 
