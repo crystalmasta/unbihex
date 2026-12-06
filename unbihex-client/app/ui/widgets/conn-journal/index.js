@@ -5,6 +5,7 @@ import { $, esc, fmtBytes, onDataClick, plural } from "../../shared/lib/index.js
 import { store } from "../../shared/model/index.js";
 import { fillSelect, mountDialog, setHtml } from "../../shared/ui/index.js";
 import { reportShareLabel, saveReportNow, shareReport } from "../../features/dev-reports/index.js";
+import { openRouteRuleDialog } from "../../features/route-rule/index.js";
 import { journalMarkup, reportsDialogMarkup } from "./markup.js";
 import { addRecords, createModel, describe, describeFilter, filterRows, parseReport } from "./model.js";
 import { rowsHtml } from "./view.js";
@@ -173,6 +174,7 @@ export function initJournal() {
     else expanded.add(key);
     draw();
   });
+  onDataClick("data-jrule", (t) => openRouteRuleDialog(t.dataset.jtarget, t.dataset.jrule));
   onDataClick("data-report-open", (t) => openReport(t.dataset.reportOpen));
   onDataClick("data-report-share", (t) => shareReport(t.dataset.reportShare, t));
 }

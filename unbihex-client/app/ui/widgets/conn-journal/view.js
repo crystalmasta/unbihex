@@ -11,11 +11,23 @@ const time = (ms) => {
 
 const dur = (ms) => (ms === null || ms === undefined ? "" : ms < 1000 ? `${ms} мс` : `${(ms / 1000).toFixed(1)} с`);
 
+// From the card straight to a routing rule (#69).
+const RULE_ACTIONS = [
+  ["proxy", "Всегда через VPN"],
+  ["direct", "Всегда напрямую"],
+  ["block", "Блокировать"],
+];
+
 function details(d) {
   const items = d.details.filter(([, v]) => v !== undefined && v !== null && v !== "");
+  const actions = d.target
+    ? `<div class="j-actions">${RULE_ACTIONS.map(
+        ([kind, label]) => `<button type="button" class="btn small" data-jrule="${kind}" data-jtarget="${esc(d.target)}">${label}</button>`,
+      ).join("")}</div>`
+    : "";
   return `<tr class="j-details"><td colspan="9"><dl>${items
     .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`)
-    .join("")}</dl></td></tr>`;
+    .join("")}</dl>${actions}</td></tr>`;
 }
 
 // `open` — keys of the expanded rows; `now` — ms, for connections still open.

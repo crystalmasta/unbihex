@@ -472,3 +472,5 @@ body.mobile .desktop-only { display: none; }
   .power { width: 120px; height: 120px; }
   .toasts { left: 16px; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom)); }
 }
+
+.j-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

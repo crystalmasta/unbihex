@@ -82,6 +82,8 @@ export function describe(row) {
       ts: o.ts || (c && c.start) || 0,
       app: row.app || "",
       host: any.host || ip,
+      // What a routing rule can name: the domain, else the address.
+      target: any.host || ip,
       addr: ip,
       port,
       proto: any.net || "",
@@ -93,7 +95,7 @@ export function describe(row) {
       error: c && !OK_REASONS.has(reason) ? `${REASONS[reason] || reason}${c.error ? `: ${c.error}` : ""}` : "",
       reason,
       details: [
-        ["Правило", c && c.rule],
+        ["Правило", c && (c.rule === "final" ? "по умолчанию: ни одно правило не совпало" : c.rule)],
         ["Выход", c && [c.outbound, c.member && c.member !== c.outbound ? `(${c.member})` : ""].filter(Boolean).join(" ")],
         ["Сервер", c && c.server],
         ["Откуда", any.src],
@@ -110,6 +112,7 @@ export function describe(row) {
       ts: r.ts,
       app: "",
       host: r.name,
+      target: r.name,
       addr: (r.answer || []).join(", "),
       port: r.qtype,
       proto: "dns",
