@@ -119,6 +119,67 @@ pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_netEvent(
     });
 }
 
+/// `NativeVpn.networkChanged`: the default physical network and its DNS servers.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_networkChanged(
+    mut env: JNIEnv,
+    _object: JObject,
+    handle: jlong,
+    dns: JString,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(dns) = env.get_string(&dns) else { return };
+        let dns: String = dns.into();
+        match serde_json::from_str::<Vec<std::net::SocketAddr>>(&dns) {
+            Ok(dns) => network_changed(handle, dns),
+            Err(e) => tracing::warn!("android: network DNS: {e}"),
+        }
+    }));
+}
+
+/// Another physical network (Wi-Fi → mobile) or new DNS on it (issue #66): a
+/// running VPN resolves its servers again through that DNS and hot-reloads, so
+/// the TUN, the fake-IP table and open connections stay. Bursts of events settle
+/// for 2 s and only the last one acts; a manual disconnect meanwhile wins.
+fn network_changed(handle: i64, dns: Vec<std::net::SocketAddr>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: std::sync::Mutex<Option<(i64, Vec<std::net::SocketAddr>)>> =
+        std::sync::Mutex::new(None);
+    static TICKET: AtomicU64 = AtomicU64::new(0);
+    {
+        let Ok(mut last) = LAST.lock() else { return };
+        let seen = last.replace((handle, dns.clone()));
+        // The first report is the network the VPN starts on: its DNS is already in use.
+        if seen.is_none() || seen.as_ref() == last.as_ref() {
+            return;
+        }
+    }
+    let ticket = TICKET.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let Some(owner) = OWNER.get() else { return };
+        let _op = owner.op.lock().await;
+        if TICKET.load(Ordering::SeqCst) != ticket
+            || !owner.client.controller.is_connected().await
+        {
+            return;
+        }
+        match owner.client.controller.set_network_dns(&dns).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                tracing::warn!("android: network change: {e}");
+                return;
+            }
+        }
+        match owner.client.reload().await {
+            Ok(_) => tracing::info!("android: network changed, servers resolved again ({} DNS)", dns.len()),
+            Err(e) => tracing::warn!("android: network change: reload: {e}"),
+        }
+        notify(owner);
+    });
+}
+
 /// Lets tile starts and external stops refresh the app's window.
 pub fn attach(owner: &Owner, app: tauri::AppHandle) {
     *owner.app.lock() = Some(app);

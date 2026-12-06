@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
@@ -14,8 +16,10 @@ import java.util.concurrent.Executors
 /**
  * Tells the operator whitelist checks (client-core `whitelist`) what the phone
  * does: another default network means "check now"; with the screen on they run
- * once a minute, with it off every 5 minutes. Started with the plugin and again by the VPN
- * service, which also covers a tile start without the app.
+ * once a minute, with it off every 5 minutes. Each new default physical network also goes
+ * to [NativeVpn.networkChanged] with its DNS, so a running VPN re-resolves its servers
+ * (issue #66). Started with the plugin and again by the VPN service, which also covers a
+ * tile start without the app.
  */
 object NetWatch {
     private const val TAG = "UnbihexNetWatch"
@@ -35,6 +39,24 @@ object NetWatch {
         }
     }
 
+    /** The default network's DNS for a running VPN; never another VPN's network. */
+    private fun sendNetwork(cm: ConnectivityManager, network: Network, lp: LinkProperties?) {
+        val dns = try {
+            val caps = cm.getNetworkCapabilities(network) ?: return
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+            (lp ?: cm.getLinkProperties(network))?.let(AndroidContext::dnsOf) ?: emptyList()
+        } catch (_: SecurityException) {
+            return
+        }
+        worker.execute {
+            try {
+                NativeVpn.networkChanged(network.networkHandle, org.json.JSONArray(dns).toString())
+            } catch (e: Throwable) {
+                Log.w(TAG, "networkChanged failed", e)
+            }
+        }
+    }
+
     /** Registers the callbacks once and reports the screen's state now. */
     @Synchronized
     fun start(context: Context) {
@@ -44,14 +66,20 @@ object NetWatch {
         if (started) return
         started = true
         try {
-            app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+            val cm = app.getSystemService(ConnectivityManager::class.java)
+            cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     private var last: Network? = null
                     override fun onAvailable(network: Network) {
                         if (network != last) {
                             last = network
                             send(NETWORK)
+                            sendNetwork(cm, network, null)
                         }
+                    }
+
+                    override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
+                        sendNetwork(cm, network, lp)
                     }
                 })
         } catch (e: Exception) {

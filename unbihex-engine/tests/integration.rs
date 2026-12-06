@@ -659,6 +659,15 @@ async fn hot_reload_keeps_open_connections_and_switches_new_ones() {
     );
     let mut s = socks_connect(proxy_addr(port), &echo.to_string()).await;
     assert_eq!(echo_roundtrip(&mut s, b"four").await, b"four");
+
+    // Another physical network only matters for a mobile TUN; here nothing changes.
+    let dns: SocketAddr = "192.0.2.53:53".parse().unwrap();
+    assert!(!inst.set_network_dns(&[dns]).unwrap());
+    inst.reload(Config::from_json(&config("direct")).unwrap())
+        .await
+        .unwrap();
+    let mut s = socks_connect(proxy_addr(port), &echo.to_string()).await;
+    assert_eq!(echo_roundtrip(&mut s, b"five").await, b"five");
     inst.shutdown().await;
 }
 

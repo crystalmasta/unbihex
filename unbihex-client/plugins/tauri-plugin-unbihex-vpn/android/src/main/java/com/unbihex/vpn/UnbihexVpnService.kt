@@ -38,6 +38,9 @@ object NativeVpn {
     external fun details(dataDir: String): String?
     /** [NetWatch]: 0 another network, 1 screen on, 2 screen off. */
     external fun netEvent(kind: Int)
+    /** [NetWatch]: the default physical network [handle] with its DNS servers
+     *  (JSON array of "ip:53"); a running VPN re-resolves its servers through them. */
+    external fun networkChanged(handle: Long, dnsJson: String)
     /** The app's own start: this service answers the journal's owner lookups. */
     external fun attach(dataDir: String, service: UnbihexVpnService)
 }

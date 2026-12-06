@@ -198,6 +198,17 @@ impl Controller {
         self.running.lock().await.as_ref().and_then(|r| r.uplink)
     }
 
+    /// Android: another physical network is up (issue #66). The next hot reload
+    /// resolves server names through `dns` (empty: the configured upstreams).
+    /// `Ok(false)` when no engine runs here.
+    pub async fn set_network_dns(&self, dns: &[std::net::SocketAddr]) -> Result<bool> {
+        let guard = self.running.lock().await;
+        let Some(instance) = guard.as_ref().and_then(|r| r.instance.as_ref()) else {
+            return Ok(false);
+        };
+        Ok(instance.set_network_dns(dns)?)
+    }
+
     /// The connected server as a way for the app's own requests (subscriptions
     /// where only the server is reachable directly); auto-select goes through
     /// the group's current server. `None` when nothing runs here.

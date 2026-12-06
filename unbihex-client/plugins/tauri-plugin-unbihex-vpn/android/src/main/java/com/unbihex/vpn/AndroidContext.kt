@@ -1,6 +1,7 @@
 package com.unbihex.vpn
 
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.NetworkCapabilities
 import java.net.Inet6Address
 
@@ -19,20 +20,23 @@ object AndroidContext {
                 caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             }
-            physical?.let { cm.getLinkProperties(it)?.dnsServers }
-                ?.mapNotNull { address ->
-                    val host = address.hostAddress?.substringBefore('%') ?: return@mapNotNull null
-                    if (address is Inet6Address) {
-                        val scope = if (address.scopeId > 0) "%${address.scopeId}" else ""
-                        "[$host$scope]:53"
-                    } else {
-                        "$host:53"
-                    }
-                }
-                ?.distinct() ?: emptyList()
+            physical?.let { cm.getLinkProperties(it) }?.let(::dnsOf) ?: emptyList()
         } catch (_: SecurityException) {
             // Preserve the existing system/public-DNS fallback on restricted devices.
             emptyList()
         }
     }
+
+    /** A network's DNS servers as "ip:53" / "[ip%scope]:53". */
+    fun dnsOf(lp: LinkProperties): List<String> = lp.dnsServers
+        .mapNotNull { address ->
+            val host = address.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+            if (address is Inet6Address) {
+                val scope = if (address.scopeId > 0) "%${address.scopeId}" else ""
+                "[$host$scope]:53"
+            } else {
+                "$host:53"
+            }
+        }
+        .distinct()
 }

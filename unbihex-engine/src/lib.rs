@@ -66,6 +66,15 @@ pub struct PlatformHooks {
     pub bootstrap_dns: Vec<std::net::SocketAddr>,
 }
 
+/// Mobile proxy-server bootstrap inputs, kept to follow another physical network.
+struct Bootstrap {
+    dns: config::DnsConfig,
+    sockets: Arc<SocketFactory>,
+    system_bypasses_tun: bool,
+    /// The resolver when the new network reports no DNS servers.
+    fallback: Arc<Resolver>,
+}
+
 /// A running engine.
 pub struct Instance {
     cancel: CancellationToken,
@@ -75,8 +84,10 @@ pub struct Instance {
     counters: Arc<stats::Counters>,
     dispatcher: Arc<Dispatcher>,
     /// Outbound services for hot reload; server names resolve through our own DNS
-    /// once traffic is captured.
-    reload_ctx: OutboundContext,
+    /// once traffic is captured. Locked only to copy it or swap the server resolver.
+    reload_ctx: parking_lot::Mutex<OutboundContext>,
+    /// Mobile: what rebuilds the server resolver for another physical network.
+    bootstrap: Option<Bootstrap>,
     /// What a hot reload must not change (inbounds, DNS, limits).
     fixed: String,
     geo: parking_lot::Mutex<rules::GeoCache>,
@@ -241,7 +252,13 @@ impl Instance {
             server_ips: parking_lot::Mutex::new(server_ips),
             counters,
             dispatcher: dispatcher.clone(),
-            reload_ctx,
+            reload_ctx: parking_lot::Mutex::new(reload_ctx),
+            bootstrap: mobile.then(|| Bootstrap {
+                dns: config.dns.clone(),
+                sockets: sockets.clone(),
+                system_bypasses_tun: hooks.system_dns_bypasses_tun,
+                fallback: upstream.clone(),
+            }),
             fixed: fixed_part(&config),
             geo: parking_lot::Mutex::new(geo),
         };
@@ -356,7 +373,8 @@ impl Instance {
                 "inbounds, dns or limits changed: a restart is required",
             ));
         }
-        let (outbounds, server_ips) = build_outbounds(&config, &self.reload_ctx).await?;
+        let ctx = self.reload_ctx.lock().clone();
+        let (outbounds, server_ips) = build_outbounds(&config, &ctx).await?;
         let router = {
             let mut geo = self.geo.lock();
             Router::with_cache(&config, &mut geo)?
@@ -368,22 +386,43 @@ impl Instance {
         Ok(())
     }
 
+    /// Mobile: another physical network is up (SPEC §8.3). Proxy-server names of
+    /// the next hot reload resolve through `network_dns`, or through the configured
+    /// upstreams when it is empty. `Ok(false)` without a mobile TUN: nothing to do.
+    pub fn set_network_dns(&self, network_dns: &[std::net::SocketAddr]) -> Result<bool> {
+        let Some(b) = &self.bootstrap else {
+            return Ok(false);
+        };
+        let resolver = if network_dns.is_empty() {
+            b.fallback.clone()
+        } else {
+            Arc::new(dns::bootstrap_resolver(
+                network_dns,
+                &b.dns,
+                b.sockets.clone(),
+                b.system_bypasses_tun,
+            )?)
+        };
+        self.reload_ctx.lock().server_resolver = resolver;
+        Ok(true)
+    }
+
     /// The fake-IP table (SPEC §8.1), to carry over to the next run; empty
     /// without a TUN. It survives a hot reload by itself (the pool is part of
     /// the fixed DNS setup).
     pub fn export_fakeip(&self) -> Vec<dns::fakeip::FakeIpEntry> {
-        self.reload_ctx.fakeip.as_ref().map(|p| p.export()).unwrap_or_default()
+        self.reload_ctx.lock().fakeip.as_ref().map(|p| p.export()).unwrap_or_default()
     }
 
     /// The fake-IP range of the running pool; `None` without a TUN.
     pub fn fakeip_range(&self) -> Option<ipnet::Ipv4Net> {
-        self.reload_ctx.fakeip.as_ref().map(|p| p.net())
+        self.reload_ctx.lock().fakeip.as_ref().map(|p| p.net())
     }
 
     /// Restores a table saved by [`Instance::export_fakeip`]; returns how many
     /// entries were taken (junk and out-of-range ones are dropped).
     pub fn import_fakeip(&self, entries: &[dns::fakeip::FakeIpEntry]) -> usize {
-        self.reload_ctx.fakeip.as_ref().map_or(0, |p| p.import(entries))
+        self.reload_ctx.lock().fakeip.as_ref().map_or(0, |p| p.import(entries))
     }
 
     /// What the balancers (SPEC §11.16) know about their members, by tag.
