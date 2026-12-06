@@ -317,12 +317,14 @@ IPv6 в скобках:
   `headerType` кроме `none`, `flow`, пустой пароль.
 - `tt://?<base64url TLV>` (TrustTunnel DEEP_LINK.md, версии 0–2, §11.11): `hostname`, `addresses` (порт по умолчанию
   443), `custom_sni`, `has_ipv6`, логин и пароль, `certificate` (цепочка DER), `anti_dpi` → `fragment`, `name`.
-  Отклоняются: версия новее 2, `skip_verification`, HTTP/3, `client_random_prefix` / `client_random_auth_key`,
+  `protocol` 2 (HTTP/3) → `quic: true`. Отклоняются: версия новее 2, `skip_verification`, протокол кроме 1 и 2,
+  `client_random_prefix` / `client_random_auth_key`,
   ссылка из одной подписки. `dns_upstreams` и `subscription_url` игнорируются. JSON подписки эндпоинта
   (`hostname`, `address`, …, сертификат в PEM) клиент переводит в такую ссылку (`link::tt_link_from_json`).
 - `naive+https://<user>:<password>@<host>[:443][/]?…#<name>` (NaiveProxy, формат NekoBox/Shadowrocket, §11.17):
-  `padding` (`true` по умолчанию, `false` — без дополнения), `sni` / `peer` / `serverName`, `fp`. Отклоняются:
-  `naive+quic://` (HTTP/3), `insecure=1`, `extra-headers`. Прочие параметры (`insecure-concurrency`) игнорируются.
+  `padding` (`true` по умолчанию, `false` — без дополнения), `sni` / `peer` / `serverName`, `fp`;
+  `naive+quic://…` — то же поверх HTTP/3 (`quic: true`). Отклоняются: `insecure=1`, `extra-headers`. Прочие
+  параметры (`insecure-concurrency`) игнорируются.
   Outbound sing-box `type: naive` из JSON-подписки клиент переводит в такую ссылку (`quic: true` — в `naive+quic://`).
 
 ---
@@ -992,7 +994,11 @@ Trojan). Клиентская часть RFC 6455 поверх TCP или TLS: `
 - Официальный эндпоинт шлёт пустой DATA-кадр каждый раз, когда его окно к нам исчерпано; h2 разрывает соединение
   после 100 таких кадров за всю его жизнь. В `vendor/h2` (свой патч, `UNBIHEX-PATCH.md`) каждые 16 КиБ полученных
   данных возвращают одну единицу этого лимита (подряд — по-прежнему не больше 100); включено только у TrustTunnel.
-- Не реализованы: HTTP/3, `client_random_prefix` / `client_random_auth_key`, ICMP (`_icmp`), проверка `_check`.
+- **HTTP/3** (`quic: true`, в ссылке `protocol` 2, §11.20): те же CONNECT-потоки, заголовки, ответы и кадры `_udp2`
+  поверх HTTP/3 (QUIC, ALPN `h3`). `fingerprint` и `fragment` к QUIC не применяются (`fragment` — с предупреждением);
+  `certificates`, `hostname` и `sni` — как у HTTP/2.
+- Не реализованы: `client_random_prefix` / `client_random_auth_key`, ICMP (`_icmp`), проверка `_check`,
+  автовыбор HTTP/3 с откатом на HTTP/2 (протокол задаётся явно).
 
 ### 11.12 Trojan
 
@@ -1074,7 +1080,7 @@ RFC 1928/1929: CONNECT, опционально логин и пароль. До�
 
 ### 11.17 NaiveProxy
 
-`{"type": "naive", "tag", "server", "port", "username", "password", "sni"?, "certificates"?, "padding"?, "fingerprint"?}`
+`{"type": "naive", "tag", "server", "port", "username", "password", "sni"?, "certificates"?, "padding"?, "fingerprint"?, "quic"?}`
 — клиент NaiveProxy (issue #15), как его понимают NaiveProxy и sing-box (`protocol/naive`).
 
 - Одно TLS-соединение (ALPN `h2`, ClientHello Chrome, если не задан `fingerprint`; §11.2) и HTTP/2 с SETTINGS и
@@ -1089,7 +1095,8 @@ RFC 1928/1929: CONNECT, опционально логин и пароль. До�
   (`padding_len` случайно 0–255, `data` до 65 535 байт, большая запись делится); дальше байты идут как есть. Без
   заголовка в ответе (старые серверы) — без дополнения. sing-box отвергает CONNECT без `padding` (400).
 - UDP в NaiveProxy нет: `connect_udp` — `Unsupported` (UoT sing-box — его собственное расширение, не поддерживается).
-  HTTP/3 (`naive+quic`) — пока нет.
+- **HTTP/3** (`quic: true`, `naive+quic://`, sing-box `quic: true`; §11.20): те же CONNECT, заголовок и кадры
+  дополнения поверх HTTP/3 (QUIC, ALPN `h3`). `fingerprint` к QUIC не применяется (ClientHello rustls).
 
 ### 11.18 gRPC
 
@@ -1163,14 +1170,30 @@ RFC 1928/1929: CONNECT, опционально логин и пароль. До�
   стартует. Лимит есть у звена на настоящем UDP (Shadowsocks: 1452 минус соль, тег и адрес); Hysteria 2 как A
   фрагментирует сам и лимита не объявляет. Если A несёт датаграммы по TCP
   (VLESS, VMess, Trojan, TrustTunnel, в том числе дальше по цепочке), QUIC идёт поверх TCP-канала, возможна потеря
-  скорости: один `warn` на сборку (`hysteria2 over tcp-based detour …`).
-- *Валидация:* Hysteria 2 с `detour` на A, который не умеет UDP (`socks`, `naive`; для балансировщика — любой такой
-  участник, для цепочки — любое такое звено), — ошибка конфига `outbound X: detour target Y cannot carry UDP`
-  (для ссылки-`link` на Hysteria 2 то же). Port hopping в Hysteria 2 не реализован, поэтому его нет и с `detour`. Во время работы (`A.connect_udp` вернул ошибку) — ошибка с хопом
+  скорости: один `warn` на сборку (`QUIC over tcp-based detour …`).
+- *Валидация:* QUIC-сервер (Hysteria 2; NaiveProxy и TrustTunnel с `quic: true`, §11.20) с `detour` на A, который не
+  умеет UDP (`socks`, `naive`; для балансировщика — любой такой участник, для цепочки — любое такое звено), — ошибка
+  конфига `outbound X: detour target Y cannot carry UDP` (для ссылки-`link` то же). Port hopping в Hysteria 2 не реализован, поэтому его нет и с `detour`. Во время работы (`A.connect_udp` вернул ошибку) — ошибка с хопом
   и штатный backoff повторного подключения Hysteria 2 без fallback на direct. Смерть A закрывает QUIC-соединение;
   следующее соединение подключается заново через A.
 - `Outbound::udp_capable()` (по умолчанию `true`; `false` у SOCKS5 и NaiveProxy; у балансировщика — все участники) —
   защита для outbound-ов, собранных без проверки конфига; статически то же даёт `OutboundConfig::udp_capable`.
+
+### 11.20 HTTP/3 CONNECT (`outbound/h3conn.rs`)
+
+Общий транспорт TrustTunnel (§11.11) и NaiveProxy (§11.17) с `quic: true`.
+
+- Одно QUIC-соединение на outbound (quinn, TLS 1.3, ALPN `h3`, ClientHello rustls), общее для всех потоков; сокет
+  защищён и привязан, как все сокеты ядра (§9). Адреса сервера пробуются по порядку, 15 с на рукопожатие QUIC и
+  HTTP/3. keep-alive 10 с, простой 30 с; окна 6 МБ на поток и 15 МБ на соединение (как у Chromium).
+- Поток — HTTP/3 `CONNECT host:port` с заголовками протокола; ответ ждётся до 30 с (сервер сначала подключается к
+  цели). Любой ответ отдаётся протоколу; `200` — поток стал байтовым (запись — DATA-кадры до 64 КБ, конец записи —
+  конец потока). Сбой соединения при открытии потока — одна попытка на новом соединении; отказ самого потока —
+  без повтора.
+- Обычный CONNECT несёт только `:method` и `:authority` (RFC 9114 §4.4): `vendor/h3` (h3 0.0.8, `UNBIHEX-PATCH.md`)
+  не добавляет к нему `:scheme` и `:path`, иначе строгие серверы (quic-go, эндпоинты TrustTunnel) отвечают отказом.
+- Цепочки (§11.19): сервер с `detour` подключается через UDP-поток звена перед ним (`ChainUdpSocket`, MTU 1200 без
+  поиска), как Hysteria 2.
 
 ---
 

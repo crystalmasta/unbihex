@@ -325,12 +325,12 @@ as Xray 26 writes it; `obfs` wins; `salamander` with `packetSize` and other mask
   other transports, `headerType` other than `none`, `flow`, an empty password.
 - `tt://?<base64url TLV>` (TrustTunnel DEEP_LINK.md, versions 0–2, §11.11): `hostname`, `addresses` (port 443 by
   default), `custom_sni`, `has_ipv6`, user and password, `certificate` (a DER chain), `anti_dpi` → `fragment`, `name`.
-  Refused: a version above 2, `skip_verification`, HTTP/3, `client_random_prefix` / `client_random_auth_key`, a
-  subscription-only link. `dns_upstreams` and `subscription_url` are ignored. The client turns an endpoint's
+  `protocol` 2 (HTTP/3) → `quic: true`. Refused: a version above 2, `skip_verification`, a protocol other than 1
+  and 2, `client_random_prefix` / `client_random_auth_key`, a subscription-only link. `dns_upstreams` and `subscription_url` are ignored. The client turns an endpoint's
   subscription JSON (`hostname`, `address`, …, the certificate in PEM) into such a link (`link::tt_link_from_json`).
 - `naive+https://<user>:<password>@<host>[:443][/]?…#<name>` (NaiveProxy, the NekoBox/Shadowrocket form, §11.17):
-  `padding` (`true` by default, `false` turns it off), `sni` / `peer` / `serverName`, `fp`. Refused: `naive+quic://`
-  (HTTP/3), `insecure=1`, `extra-headers`. Other parameters (`insecure-concurrency`) are ignored. The client turns a
+  `padding` (`true` by default, `false` turns it off), `sni` / `peer` / `serverName`, `fp`; `naive+quic://…` is the
+  same over HTTP/3 (`quic: true`). Refused: `insecure=1`, `extra-headers`. Other parameters (`insecure-concurrency`) are ignored. The client turns a
   sing-box `type: naive` outbound of a JSON subscription into such a link (`quic: true` into `naive+quic://`).
 
 ---
@@ -1023,7 +1023,11 @@ Public specification: https://github.com/TrustTunnel/TrustTunnel/blob/master/PRO
 - The official endpoint sends an empty DATA frame each time its window to us runs dry; h2 drops the connection after
   100 such frames over its whole life. In `vendor/h2` (our patch, `UNBIHEX-PATCH.md`) every 16 KiB of received data
   gives back one unit of that limit (no more than 100 in a row still); only TrustTunnel turns it on.
-- Not implemented: HTTP/3, `client_random_prefix` / `client_random_auth_key`, ICMP (`_icmp`), the `_check` probe.
+- **HTTP/3** (`quic: true`, `protocol` 2 in a link, §11.20): the same CONNECT streams, headers, answers and `_udp2`
+  frames over HTTP/3 (QUIC, ALPN `h3`). `fingerprint` and `fragment` do not apply to QUIC (`fragment` with a warning);
+  `certificates`, `hostname` and `sni` work as over HTTP/2.
+- Not implemented: `client_random_prefix` / `client_random_auth_key`, ICMP (`_icmp`), the `_check` probe, automatic
+  HTTP/3 with a fall back to HTTP/2 (the protocol is set explicitly).
 
 ### 11.12 Trojan
 
@@ -1109,7 +1113,7 @@ they are.
 
 ### 11.17 NaiveProxy
 
-`{"type": "naive", "tag", "server", "port", "username", "password", "sni"?, "certificates"?, "padding"?, "fingerprint"?}`
+`{"type": "naive", "tag", "server", "port", "username", "password", "sni"?, "certificates"?, "padding"?, "fingerprint"?, "quic"?}`
 is a NaiveProxy client (issue #15), as NaiveProxy and sing-box (`protocol/naive`) speak it.
 
 - One TLS connection (ALPN `h2`, Chrome's ClientHello unless `fingerprint` says otherwise; §11.2) and HTTP/2 with the
@@ -1125,7 +1129,8 @@ is a NaiveProxy client (issue #15), as NaiveProxy and sing-box (`protocol/naive`
   bytes go as they are. Without the header in the answer (older servers) there is no padding. sing-box refuses a
   CONNECT without `padding` (400).
 - NaiveProxy has no UDP: `connect_udp` is `Unsupported` (sing-box's UoT is its own extension and not supported).
-  HTTP/3 (`naive+quic`) is not there yet.
+- **HTTP/3** (`quic: true`, `naive+quic://`, sing-box `quic: true`; §11.20): the same CONNECT, header and padding
+  frames over HTTP/3 (QUIC, ALPN `h3`). `fingerprint` does not apply to QUIC (rustls's ClientHello).
 
 ### 11.18 gRPC
 
@@ -1201,14 +1206,33 @@ it, every incoming one comes out of it, and A's protocol encodes the address of 
   `PacketStream::max_payload()` is below 1200 (1208 with Salamander) the error is `chain: hop "a": chain: hop cannot carry QUIC packets (max m < 1200)`
   and B does not start. A hop on real UDP has a limit (Shadowsocks: 1452 less salt, tag and address); Hysteria 2 as A
   fragments by itself and declares none. If A carries datagrams over TCP (VLESS, VMess, Trojan, TrustTunnel, also further down the chain) QUIC rides a TCP channel and may lose
-  speed: one `warn` per build (`hysteria2 over tcp-based detour …`).
-- *Validation:* Hysteria 2 with a `detour` to an A that cannot do UDP (`socks`, `naive`; for a balancer any such member,
-  for a chain any such hop) is the config error `outbound X: detour target Y cannot carry UDP` (the same for a `link` to a Hysteria 2 server).
+  speed: one `warn` per build (`QUIC over tcp-based detour …`).
+- *Validation:* a QUIC server (Hysteria 2; NaiveProxy and TrustTunnel with `quic: true`, §11.20) with a `detour` to an
+  A that cannot do UDP (`socks`, `naive`; for a balancer any such member, for a chain any such hop) is the config error
+  `outbound X: detour target Y cannot carry UDP` (the same for a `link`).
   Hysteria 2 has no port hopping, so there is none with `detour` either. At run time (`A.connect_udp` failed) the error names the hop and Hysteria 2's usual
   reconnect backoff applies, with no fallback to direct. A dying A closes the QUIC connection; the next connection
   dials again through A.
 - `Outbound::udp_capable()` (`true` by default; `false` for SOCKS5 and NaiveProxy; for a balancer all its members) is
   a defence for outbounds built without the config check; `OutboundConfig::udp_capable` gives the same statically.
+
+### 11.20 HTTP/3 CONNECT (`outbound/h3conn.rs`)
+
+The shared transport of TrustTunnel (§11.11) and NaiveProxy (§11.17) with `quic: true`.
+
+- One QUIC connection per outbound (quinn, TLS 1.3, ALPN `h3`, rustls's ClientHello), shared by all streams; the
+  socket is protected and pinned like every engine socket (§9). The server's addresses are tried in order, 15 s for
+  the QUIC and HTTP/3 handshake. Keep-alive 10 s, idle 30 s; windows 6 MB per stream and 15 MB per connection
+  (Chromium's).
+- A stream is an HTTP/3 `CONNECT host:port` with the protocol's headers; the answer is awaited up to 30 s (the server
+  dials the target first). Any answer goes back to the protocol; `200` makes the stream a byte stream (writes are
+  DATA frames of up to 64 KB, the end of writing ends the stream). A connection failure while opening a stream gets
+  one try on a new connection; a refusal of the stream itself is not retried.
+- A plain CONNECT carries only `:method` and `:authority` (RFC 9114 §4.4): `vendor/h3` (h3 0.0.8,
+  `UNBIHEX-PATCH.md`) adds no `:scheme` and `:path` to it, which strict servers (quic-go, TrustTunnel endpoints)
+  would refuse.
+- Chains (§11.19): a server with a `detour` is reached over the UDP flow of the hop in front (`ChainUdpSocket`, MTU
+  1200, no probing), as Hysteria 2 is.
 
 ---
 

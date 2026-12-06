@@ -513,19 +513,23 @@ impl OutboundConfig {
             .is_none_or(|d| find(d).is_some_and(|o| o.udp_capable_at(all, depth + 1)))
     }
 
-    /// The `detour` of a hysteria2 outbound that has one, also behind a link:
-    /// hysteria2 runs QUIC over the UDP flow of the server in front (SPEC §11.19).
-    pub fn hysteria2_detour(&self) -> Option<&str> {
+    /// The `detour` of an outbound that speaks QUIC (hysteria2; NaiveProxy and
+    /// TrustTunnel with `quic: true`), also behind a link: its QUIC runs over the
+    /// UDP flow of the server in front (SPEC §11.19).
+    pub fn quic_detour(&self) -> Option<&str> {
+        fn quic(o: &OutboundConfig) -> bool {
+            match o {
+                OutboundConfig::Hysteria2(_) => true,
+                OutboundConfig::Naive(c) => c.quic,
+                OutboundConfig::Trusttunnel(c) => c.quic,
+                _ => false,
+            }
+        }
         match self {
-            OutboundConfig::Hysteria2(c) => c.detour.as_deref(),
-            OutboundConfig::Link(l)
-                if matches!(
-                    crate::link::parse_link(l.url.expose(), &l.tag),
-                    Ok(OutboundConfig::Hysteria2(_))
-                ) =>
-            {
+            OutboundConfig::Link(l) if crate::link::parse_link(l.url.expose(), &l.tag).is_ok_and(|p| quic(&p)) => {
                 l.detour.as_deref()
             }
+            o if quic(o) => o.detour(),
             _ => None,
         }
     }
@@ -2080,7 +2084,7 @@ impl Config {
         crate::outbound::build_order(&self.outbounds)?;
         // QUIC needs the UDP flow of the server in front (SPEC §11.19).
         for o in &self.outbounds {
-            if let Some(d) = o.hysteria2_detour()
+            if let Some(d) = o.quic_detour()
                 && self
                     .outbounds
                     .iter()
@@ -2211,6 +2215,26 @@ mod tests {
     }
 
     #[test]
+    fn naive_and_trusttunnel_over_quic_need_udp_in_front() {
+        let socks = r#"{"type":"socks","tag":"k","server":"192.0.2.4","port":1080}"#;
+        let naive = |quic: bool| {
+            format!(
+                r#"{{"type":"naive","tag":"n","server":"n.example","port":443,"username":"u","password":"p","quic":{quic},"detour":"k"}}"#
+            )
+        };
+        let tt = r#"{"type":"trusttunnel","tag":"t","addresses":["192.0.2.5:443"],"hostname":"t.example","username":"u","password":"p","quic":true,"detour":"k"}"#;
+        // HTTP/2 rides on the TCP stream of the SOCKS hop: fine.
+        Config::from_json(&format!(r#"{{"outbounds":[{socks},{}]}}"#, naive(false))).unwrap();
+        // QUIC needs its UDP flow: refused, naming both.
+        let e = Config::from_json(&format!(r#"{{"outbounds":[{socks},{}]}}"#, naive(true)))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("outbound n: detour target k cannot carry UDP"), "{e}");
+        let e = Config::from_json(&format!(r#"{{"outbounds":[{socks},{tt}]}}"#)).unwrap_err().to_string();
+        assert!(e.contains("outbound t: detour target k cannot carry UDP"), "{e}");
+    }
+
+    #[test]
     fn hysteria2_needs_a_server_in_front_that_carries_udp() {
         let hy = |detour: &str| {
             format!(
@@ -2259,8 +2283,8 @@ mod tests {
         // when a UDP-carrying server sits in between.
         assert!(!over_tcp("s") && over_tcp("v") && over_tcp("sv") && over_tcp("h"));
         assert!(over_tcp("g"));
-        assert_eq!(c.outbounds[3].hysteria2_detour(), Some("sv"));
-        assert_eq!(c.outbounds[0].hysteria2_detour(), None);
+        assert_eq!(c.outbounds[3].quic_detour(), Some("sv"));
+        assert_eq!(c.outbounds[0].quic_detour(), None);
     }
 
     #[test]

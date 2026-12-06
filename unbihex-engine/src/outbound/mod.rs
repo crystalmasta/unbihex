@@ -274,7 +274,7 @@ pub async fn build_outbounds(
         }
         match build_outbound_with(oc, ctx, &built).await {
             Ok(o) => {
-                let tcp_hop = oc.hysteria2_detour().filter(|d| {
+                let tcp_hop = oc.quic_detour().filter(|d| {
                     configs
                         .iter()
                         .find(|a| a.tag() == *d)
@@ -282,7 +282,7 @@ pub async fn build_outbounds(
                 });
                 if let Some(d) = tcp_hop {
                     tracing::warn!(
-                        "outbound {}: hysteria2 over tcp-based detour {d}: expect lower throughput",
+                        "outbound {}: QUIC over tcp-based detour {d}: expect lower throughput",
                         oc.tag()
                     );
                 }

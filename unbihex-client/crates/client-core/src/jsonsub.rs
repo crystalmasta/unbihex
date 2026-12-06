@@ -839,7 +839,7 @@ fn sing_box_outbound(ob: &Value) -> Option<String> {
         "shadowsocks" => Some(ss_link(str_of(ob, "method"), str_of(ob, "password"), host, port, name)),
         "socks" => Some(socks_link(str_of(ob, "username"), str_of(ob, "password"), host, port, name)),
         "naive" => {
-            // sing-box's `quic` is HTTP/3 (naive+quic, refused for now); `udp_over_tcp`
+            // sing-box's `quic` is HTTP/3 (naive+quic); `udp_over_tcp`
             // is sing-box's own and dropped (NaiveProxy has no UDP).
             let scheme = if ob.get("quic") == Some(&Value::Bool(true)) { "naive+quic" } else { "naive+https" };
             let fp = tls
@@ -1391,7 +1391,8 @@ mod tests {
         assert!(n.is_supported(), "{:?} {}", n.unsupported, links[2]);
         let Ok(OutboundConfig::Naive(c)) = unbihex_engine::link::parse_link(&links[2], "p") else { panic!("{}", links[2]) };
         assert_eq!((c.username.expose(), c.password.expose(), c.sni.as_deref()), ("u@x", "p:w", Some("naive.example")));
-        assert!(!parse_server(&links[3]).unwrap().is_supported(), "naive+quic waits for HTTP/3");
+        let q = parse_server(&links[3]).unwrap();
+        assert!(q.is_supported() && q.transport == "quic", "{:?} {}", q.unsupported, links[3]);
         let links = links[..2].to_vec();
         let a = parse_server(&links[0]).unwrap();
         assert_eq!(a.name, "a");

@@ -152,10 +152,13 @@ fn parse_trusttunnel(link: &str) -> Server {
     s.link = link.into();
     s.name = unbihex_engine::link::tt_name(link).unwrap_or_default();
     s.transport = "http2+tls".into();
-    if let Ok(OutboundConfig::Trusttunnel(t)) = unbihex_engine::link::parse_link(link, "proxy")
-        && let Some(a) = t.addresses.first()
-    {
-        (s.host, s.port) = split_host_port(a);
+    if let Ok(OutboundConfig::Trusttunnel(t)) = unbihex_engine::link::parse_link(link, "proxy") {
+        if t.quic {
+            s.transport = "quic".into();
+        }
+        if let Some(a) = t.addresses.first() {
+            (s.host, s.port) = split_host_port(a);
+        }
     }
     s
 }
@@ -370,8 +373,8 @@ pub fn explain_engine_error(msg: &str) -> String {
 fn explain_trusttunnel(m: &str, msg: &str) -> String {
     if m.contains("skip_verification") {
         "TrustTunnel без проверки сертификата не поддерживается".into()
-    } else if m.contains("http/3") {
-        "TrustTunnel поверх HTTP/3 пока не поддерживается".into()
+    } else if m.contains("upstream protocol") {
+        "неизвестный протокол TrustTunnel (есть HTTP/2 и HTTP/3)".into()
     } else if m.contains("client_random") {
         "фильтр client_random у TrustTunnel пока не поддерживается".into()
     } else if m.contains("subscription-only") {
@@ -581,7 +584,9 @@ mod tests {
         assert!(s.is_supported(), "{:?}", s.unsupported);
         assert!(outbound_json(&s).is_ok());
         let q = parse_server("naive+quic://u:p@naive.example:443#Q").unwrap();
-        assert!(q.unsupported.as_deref().is_some_and(|w| w.contains("HTTP/3")), "{:?}", q.unsupported);
+        assert_eq!(q.transport, "quic");
+        assert!(q.is_supported(), "{:?}", q.unsupported);
+        assert!(outbound_json(&q).is_ok());
     }
 
     #[test]
@@ -599,7 +604,8 @@ mod tests {
             "address": "203.0.113.1:443", "username": "u", "password": "p", "upstream_protocol": "http3"}))
         .unwrap();
         let s = parse_server(&h3).unwrap();
-        assert!(s.unsupported.unwrap().contains("HTTP/3"));
+        assert!(s.is_supported(), "{:?}", s.unsupported);
+        assert_eq!(s.transport, "quic");
         assert!(parse_server("tt://?***").unwrap().unsupported.is_some());
     }
 
