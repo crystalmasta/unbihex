@@ -181,12 +181,32 @@ pub(crate) fn mobile_start(client: &Client) -> Result<MobileStart, ClientError> 
     Ok(MobileStart { servers, settings, geo, args })
 }
 
+/// Android without the VPN service (#55): the engine with one local
+/// SOCKS5/HTTP port, for the app and the tile.
+#[cfg(target_os = "android")]
+pub(crate) async fn start_mobile_proxy(client: &Client) -> Result<ConnectionInfo, ClientError> {
+    let servers = client.connect_servers()?;
+    client.controller.connect_mobile_proxy(&servers, &client.settings(), &client.geo()).await
+}
+
 #[cfg(mobile)]
 async fn do_connect(app: &AppHandle, client: &Client) -> Result<ConnectionInfo, ClientError> {
     use tauri_plugin_unbihex_vpn::UnbihexVpnExt;
 
     if client.controller.is_connected().await {
         return Err(ClientError::State("уже подключено".into()));
+    }
+    #[cfg(target_os = "android")]
+    if client.settings().android_proxy_only {
+        let info = start_mobile_proxy(client).await?;
+        // The notification keeps the process (and the proxy) alive in the background.
+        let text = format!("порт {} · {}", info.socks_port.unwrap_or_default(), info.server_name);
+        let handle = app.clone();
+        let shown = tauri::async_runtime::spawn_blocking(move || handle.unbihex_vpn().proxy_service(true, &text)).await;
+        if !matches!(shown, Ok(Ok(()))) {
+            tracing::warn!("android: proxy notification refused; the proxy runs while the app is open");
+        }
+        return Ok(info);
     }
     let MobileStart { servers, settings, geo, args } = mobile_start(client)?;
     let server = &servers[0];
@@ -318,6 +338,12 @@ async fn stop_vpn_service(app: &AppHandle) {
 async fn do_disconnect(_app: &AppHandle, client: &Client) {
     client.disconnect().await;
     #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_unbihex_vpn::UnbihexVpnExt;
+        let handle = _app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || handle.unbihex_vpn().proxy_service(false, "")).await;
+    }
+    #[cfg(target_os = "android")]
     android_vpn::clear();
     #[cfg(mobile)]
     stop_vpn_service(_app).await;
@@ -412,8 +438,11 @@ async fn sync_mobile_state(app: &AppHandle, state: &AppState) {
     else {
         return;
     };
-    let connected = state.client.controller.is_connected().await;
-    if connected && !os.active {
+    let status = state.client.controller.status().await;
+    let connected = status.connected;
+    // The proxy without a VPN (#55) has no VPN for the system to switch off.
+    let proxy = status.info.is_some_and(|i| i.mode == "mobile_proxy");
+    if connected && !os.active && !proxy {
         tracing::info!("the VPN was switched off by the system");
         state.client.disconnect().await;
         notify(app);

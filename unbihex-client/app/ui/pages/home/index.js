@@ -104,6 +104,7 @@ export function renderHome() {
       tun: noLocalProxy ? "TUN (локальный прокси недоступен: порт занят)" : "TUN",
       proxy_only: info.http_port == null ? "прокси" : `прокси 127.0.0.1:${info.http_port}`,
       vpn: "VPN",
+      mobile_proxy: `только прокси, порт ${info.socks_port}`,
     }[info.mode] || info.mode;
     const auto = st.auto_server ? " · автовыбор" : "";
     $("#status-sub").textContent = `${modeName} · ${fmtDuration(Math.max(0, Math.floor(Date.now() / 1000 - info.since)))}${auto}`;

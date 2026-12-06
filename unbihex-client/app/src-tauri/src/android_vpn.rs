@@ -180,6 +180,71 @@ fn network_changed(handle: i64, dns: Vec<std::net::SocketAddr>) {
     });
 }
 
+/// `NativeVpn.startProxy` (the tile, #55): the proxy without a VPN; null on
+/// success, else the error for the user.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_startProxy(
+    mut env: JNIEnv,
+    _object: JObject,
+    dir: JString,
+) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+        let dir: String = env.get_string(&dir).map_err(|e| e.to_string())?.into();
+        let owner = owner(Path::new(&dir)).map_err(|e| e.to_string())?;
+        if owner.dir != canonical(Path::new(&dir)) {
+            return Err("папка данных плитки не совпадает с папкой приложения".into());
+        }
+        tauri::async_runtime::block_on(async {
+            let _op = owner.op.lock().await;
+            super::start_mobile_proxy(&owner.client).await.map_err(|e| e.to_string())
+        })?;
+        notify(owner);
+        Ok(())
+    }));
+    let error = match result {
+        Ok(Ok(())) => return std::ptr::null_mut(),
+        Ok(Err(e)) => e,
+        Err(_) => "ошибка запуска прокси".into(),
+    };
+    env.new_string(error).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// `NativeVpn.stopProxy`: the notification's or the tile's "Отключить". Only a
+/// running proxy without a VPN is stopped.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_stopProxy(mut env: JNIEnv, _object: JObject, dir: JString) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(dir) = env.get_string(&dir) else { return };
+        let dir: String = dir.into();
+        let Ok(owner) = owner(Path::new(&dir)) else { return };
+        tauri::async_runtime::block_on(async {
+            let _op = owner.op.lock().await;
+            let status = owner.client.controller.status().await;
+            if status.info.is_some_and(|i| i.mode == "mobile_proxy") {
+                owner.client.disconnect().await;
+            }
+        });
+        notify(owner);
+    }));
+}
+
+/// `NativeVpn.proxyOnly`: the settings say "no VPN, only the local proxy".
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_unbihex_vpn_NativeVpn_proxyOnly(
+    mut env: JNIEnv,
+    _object: JObject,
+    dir: JString,
+) -> jni::sys::jboolean {
+    let on = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let dir: String = env.get_string(&dir).ok()?.into();
+        Some(owner(Path::new(&dir)).ok()?.client.settings().android_proxy_only)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+    u8::from(on)
+}
+
 /// Lets tile starts and external stops refresh the app's window.
 pub fn attach(owner: &Owner, app: tauri::AppHandle) {
     *owner.app.lock() = Some(app);

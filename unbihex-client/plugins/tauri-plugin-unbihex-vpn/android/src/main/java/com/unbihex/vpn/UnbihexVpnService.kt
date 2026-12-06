@@ -41,6 +41,12 @@ object NativeVpn {
     /** [NetWatch]: the default physical network [handle] with its DNS servers
      *  (JSON array of "ip:53"); a running VPN re-resolves its servers through them. */
     external fun networkChanged(handle: Long, dnsJson: String)
+    /** [UnbihexProxyService]: starts the proxy engine without a VPN; null on success, else the error. */
+    external fun startProxy(dataDir: String): String?
+    /** [UnbihexProxyService]: stops the proxy engine and refreshes the app's window. */
+    external fun stopProxy(dataDir: String)
+    /** The tile: the settings say "no VPN, only the local proxy". */
+    external fun proxyOnly(dataDir: String): Boolean
     /** The app's own start: this service answers the journal's owner lookups. */
     external fun attach(dataDir: String, service: UnbihexVpnService)
 }

@@ -180,6 +180,22 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @InvokeArg
+    class ProxyServiceArgs {
+        var active: Boolean = false
+        var text: String = ""
+    }
+
+    /** The proxy without a VPN (#55): the app started or stopped the engine itself. */
+    @Command
+    fun proxyService(invoke: Invoke) {
+        val args = invoke.parseArgs(ProxyServiceArgs::class.java)
+        val context = activity.applicationContext
+        if (args.active) UnbihexProxyService.keep(context, args.text) else UnbihexProxyService.stop(context, engine = false)
+        VpnTileService.refresh(context)
+        invoke.resolve()
+    }
+
+    @InvokeArg
     class GenerationArgs { var generation: Long = 0 }
 
     @Command

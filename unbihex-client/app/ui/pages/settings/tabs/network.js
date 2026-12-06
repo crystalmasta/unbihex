@@ -29,11 +29,17 @@ export const networkMarkup = `          <fieldset data-tab="network">
             </label>
             <label id="probe-fb-custom-row" hidden><span class="lbl">Свой запасной адрес</span><input name="probe_fallback_custom" type="text" spellcheck="false" placeholder="http://cp.cloudflare.com/generate_204" /></label>
           </fieldset>
-          <fieldset class="desktop-only" data-tab="network">
+          <fieldset id="local-proxy" data-tab="network">
             <legend>Локальный прокси</legend>
+            <div id="android-proxy" hidden>
+              <label class="check"><input name="android_proxy_only" type="checkbox" /> <span>Только прокси, без VPN<button type="button" class="info-btn" data-info="i-proxy-only" aria-label="Подробнее">ⓘ</button></span></label>
+              <p class="info" id="i-proxy-only" hidden>Unbihex не включает VPN, а открывает на телефоне SOCKS5/HTTP-прокси на порту ниже. Через него идут только приложения, которым он указан: AdGuard (исходящий прокси), браузер, прокси в настройках Wi-Fi. Остальные приложения работают напрямую и не видят VPN. В AdGuard исключите Unbihex из фильтрации, иначе соединения пойдут по кругу. Действует со следующего подключения.</p>
+              <label class="check"><input name="android_proxy_auth" type="checkbox" /> <span>Логин и пароль и для приложений на телефоне<button type="button" class="info-btn" data-info="i-proxy-auth" aria-label="Подробнее">ⓘ</button></span></label>
+              <p class="info" id="i-proxy-auth" hidden>Любое приложение на телефоне может подключиться к прокси на 127.0.0.1 и узнать через него адрес сервера. С паролем им это не удастся. Прокси в настройках Wi-Fi пароль не поддерживает: для него выключите.</p>
+            </div>
             <div class="row">
               <label><span class="lbl">SOCKS5/HTTP-порт</span><input name="socks_port" type="number" min="1" max="65535" /></label>
-              <label><span class="lbl">HTTP-порт</span><input name="http_port" type="number" min="1" max="65535" /></label>
+              <label class="desktop-only"><span class="lbl">HTTP-порт</span><input name="http_port" type="number" min="1" max="65535" /></label>
             </div>
             <label class="check"><input name="allow_lan" type="checkbox" /> <span>Разрешить подключения из локальной сети</span></label>
             <div class="lan-auth" id="lan-auth" hidden>
@@ -41,7 +47,7 @@ export const networkMarkup = `          <fieldset data-tab="network">
                 <label><span class="lbl">Логин для устройств в сети<button type="button" class="info-btn" data-info="i-lan" aria-label="Подробнее">ⓘ</button></span><input name="lan_username" readonly /></label>
                 <label><span class="lbl">Пароль для устройств в сети</span><input name="lan_password" readonly /></label>
               </div>
-              <p class="info" id="i-lan" hidden>Устройствам в сети нужен этот логин и пароль; программы на этом компьютере подключаются без пароля.</p>
+              <p class="info" id="i-lan" hidden>Устройствам в сети нужен этот логин и пароль; программы на этом компьютере подключаются без пароля (на Android — если выключено «Логин и пароль и для приложений на телефоне»).</p>
               <div class="form-actions">
                 <button type="button" class="btn small" id="lan-copy">Копировать</button>
                 <button type="button" class="btn small" id="lan-new-password">Новый пароль</button>

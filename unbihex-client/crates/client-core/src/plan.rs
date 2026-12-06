@@ -24,6 +24,8 @@ pub enum Target {
     DesktopTun,
     /// Android/iOS: the OS gives a TUN descriptor.
     Mobile,
+    /// Android without the VPN service: one SOCKS5/HTTP port (#55).
+    MobileProxy,
 }
 
 impl Target {
@@ -462,6 +464,30 @@ pub fn tun_mtu(settings: &Settings, target: Target) -> u16 {
     settings.mtu.clamp(1280, max)
 }
 
+/// Android without the VPN: one SOCKS5/HTTP port. Any app on the phone may
+/// connect to localhost, so it logs in unless the user turned that off (#55);
+/// LAN devices always log in.
+fn mobile_proxy_inbound(settings: &Settings, listen_ip: &str) -> Result<Value> {
+    if settings.socks_port == 0 {
+        return Err(ClientError::Input("порт прокси должен быть от 1 до 65535".into()));
+    }
+    let mut inbound = json!({
+        "type": "mixed", "tag": "socks-in",
+        "listen": format!("{listen_ip}:{}", settings.socks_port),
+    });
+    if settings.android_proxy_auth || settings.allow_lan {
+        if settings.lan_username.trim().is_empty() || settings.lan_password.is_empty() {
+            return Err(ClientError::Input("укажите логин и пароль прокси".into()));
+        }
+        inbound["users"] = json!([{
+            "username": settings.lan_username,
+            "password": settings.lan_password,
+        }]);
+        inbound["loopback_without_auth"] = json!(!settings.android_proxy_auth);
+    }
+    Ok(inbound)
+}
+
 pub(crate) fn validate_proxy_ports(settings: &Settings) -> Result<()> {
     if settings.socks_port == 0 || settings.http_port == 0 {
         return Err(ClientError::Input("порты локального прокси должны быть от 1 до 65535".into()));
@@ -522,7 +548,9 @@ pub fn base_config(servers: &[Server], settings: &Settings, geo: &Geo, target: T
         }
         inbounds.push(tun);
     }
-    if target != Target::Mobile {
+    if target == Target::MobileProxy {
+        inbounds.push(mobile_proxy_inbound(settings, listen_ip)?);
+    } else if target != Target::Mobile {
         validate_proxy_ports(settings)?;
         // The SOCKS port also serves HTTP clients (HTTP_PROXY=http://127.0.0.1:<socks_port>).
         let ports = [("mixed", "socks-in", settings.socks_port), ("http", "http-in", settings.http_port)];
@@ -546,7 +574,7 @@ pub fn base_config(servers: &[Server], settings: &Settings, geo: &Geo, target: T
     let uses = |field: &str| rules.iter().any(|r| r.get(field).is_some());
     let mut route = json!({ "rules": rules, "final": final_outbound });
     // Android protects its sockets through the VPN service instead.
-    if target != Target::Mobile {
+    if matches!(target, Target::DesktopProxy | Target::DesktopTun) {
         if let Some(i) = settings.default_interface.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
             route["default_interface"] = json!(i);
         }
@@ -996,6 +1024,49 @@ mod tests {
         s.routing = RoutingMode::Global;
         s.proxy_list = vec!["geoip:cn".into()];
         assert!(build_config_json(&[server()], &s, &geo, Target::Mobile).is_err());
+    }
+
+    #[test]
+    fn mobile_proxy_is_one_port_that_asks_for_a_login() {
+        let inbound = |s: &Settings| -> serde_json::Value {
+            let j: serde_json::Value =
+                serde_json::from_str(&build_config_json(&[server()], s, &Geo::default(), Target::MobileProxy).unwrap())
+                    .unwrap();
+            let list = j["inbounds"].as_array().unwrap().clone();
+            assert_eq!(list.len(), 1);
+            list[0].clone()
+        };
+        // Logs in by default, also from this phone.
+        let mut s = Settings {
+            lan_username: "u".into(),
+            lan_password: "p".into(),
+            ..Default::default()
+        };
+        let i = inbound(&s);
+        assert_eq!(i["type"], "mixed");
+        assert_eq!(i["listen"], "127.0.0.1:10808");
+        assert_eq!(i["users"][0]["username"], "u");
+        assert_eq!(i["users"][0]["password"], "p");
+        assert_eq!(i["loopback_without_auth"], false);
+
+        // 2. Test when android_proxy_auth is false
+        s.android_proxy_auth = false;
+        let i = inbound(&s);
+        assert!(i.get("users").is_none());
+
+        // 3. Test when allow_lan is true
+        s.allow_lan = true;
+        let i = inbound(&s);
+        assert_eq!(i["listen"], "0.0.0.0:10808");
+        assert_eq!(i["users"][0]["password"], "p");
+        assert_eq!(i["loopback_without_auth"], true);
+
+        // 4. Test failure case
+        s.android_proxy_auth = true;
+        s.allow_lan = false;
+        s.lan_password = String::new();
+        let result = build_config_json(&[server()], &s, &Geo::default(), Target::MobileProxy);
+        assert!(result.is_err());
     }
 
     #[test]

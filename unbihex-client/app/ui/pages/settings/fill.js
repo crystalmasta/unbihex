@@ -26,7 +26,12 @@ export function fillSettings() {
   f.allow_lan.checked = s.allow_lan;
   f.lan_username.value = s.lan_username;
   f.lan_password.value = s.lan_password;
-  $("#lan-auth").hidden = !s.allow_lan;
+  f.android_proxy_only.checked = s.android_proxy_only;
+  f.android_proxy_auth.checked = s.android_proxy_auth;
+  // The local proxy: desktop and Android (no VPN there, #55); not iOS.
+  $("#local-proxy").hidden = S.mobile && S.platform !== "android";
+  $("#android-proxy").hidden = S.platform !== "android";
+  $("#lan-auth").hidden = !(s.allow_lan || (S.platform === "android" && s.android_proxy_auth));
   f.dns_upstream.value = s.dns_upstream.join(", ");
   f.dns_direct.value = (s.dns_direct || []).join(", ");
   f.mtu.value = s.mtu;

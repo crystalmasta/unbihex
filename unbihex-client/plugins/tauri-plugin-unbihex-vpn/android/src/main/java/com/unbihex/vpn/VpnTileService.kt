@@ -38,6 +38,8 @@ class VpnTileService : TileService() {
         private var label = "Unbihex"
         // Accessed only on the main thread; cleared when SystemUI stops listening.
         private var listening: VpnTileService? = null
+        // The settings say "only the local proxy" (#55); read with the label, off the main thread.
+        @Volatile private var proxyOnly = false
 
         fun refresh(context: Context) {
             val app = context.applicationContext
@@ -70,6 +72,7 @@ class VpnTileService : TileService() {
         show()
         val dir = applicationInfo.dataDir
         labels.execute {
+            proxyOnly = try { NativeVpn.proxyOnly(dir) } catch (e: Throwable) { false }
             val next = try { NativeVpn.label(dir) } catch (e: Throwable) { null }
             if (!next.isNullOrBlank()) main.post {
                 if (next != label) {
@@ -82,7 +85,7 @@ class VpnTileService : TileService() {
     private fun show() {
         val vpnState = UnbihexVpnService.state
         qsTile?.apply {
-            val connected = vpnState == "connected"
+            val connected = vpnState == "connected" || UnbihexProxyService.running
             state = if (connected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             icon = Icon.createWithResource(this@VpnTileService,
                 if (connected) R.drawable.ic_unbihex_vpn else R.drawable.ic_unbihex_vpn_outline)
@@ -97,6 +100,21 @@ class VpnTileService : TileService() {
         if (isLocked) unlockAndRun { toggle() } else toggle()
     }
     private fun toggle() {
+        if (UnbihexProxyService.running) {
+            UnbihexProxyService.stop(this)
+            update()
+            return
+        }
+        if (proxyOnly && UnbihexVpnService.state == "disconnected") {
+            try {
+                val i = Intent(this, UnbihexProxyService::class.java).setAction(UnbihexProxyService.ACTION_TILE_START)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Не удалось запустить прокси: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+            update()
+            return
+        }
         if (UnbihexVpnService.state != "disconnected") {
             UnbihexVpnService.cancel(this)
             try {

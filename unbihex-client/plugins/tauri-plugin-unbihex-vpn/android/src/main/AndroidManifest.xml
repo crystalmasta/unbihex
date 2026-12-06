@@ -28,6 +28,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn" />
         </service>
+        <!-- No VPN, only the local proxy (#55): keeps the process alive. -->
+        <service
+            android:name="com.unbihex.vpn.UnbihexProxyService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="local proxy" />
+        </service>
         <service android:name="com.unbihex.vpn.VpnTileService" android:exported="true"
             android:icon="@drawable/ic_unbihex_vpn_outline" android:label="Unbihex"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">

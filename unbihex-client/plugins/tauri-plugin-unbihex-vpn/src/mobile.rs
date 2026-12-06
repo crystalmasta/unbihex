@@ -118,6 +118,19 @@ impl<R: Runtime> UnbihexVpn<R> {
             .map_err(Into::into)
     }
 
+    /// Android, the proxy without a VPN (#55): shows or removes its foreground
+    /// notification (`text` names the port and server).
+    #[cfg(target_os = "android")]
+    pub fn proxy_service(&self, active: bool, text: &str) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "proxyService",
+                serde_json::json!({ "active": active, "text": text }),
+            )
+            .map(|_| ())
+            .map_err(Into::into)
+    }
+
     /// Android: scans a QR code with the camera; `None` when cancelled (issue #85).
     #[cfg(target_os = "android")]
     pub fn scan_qr(&self) -> crate::Result<Option<String>> {

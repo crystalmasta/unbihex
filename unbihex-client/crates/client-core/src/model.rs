@@ -385,6 +385,12 @@ pub struct Settings {
     pub android_apps_mode: AppsMode,
     /// Android: package names for [`Settings::android_apps_mode`].
     pub android_apps: Vec<String>,
+    /// Android: no VPN, only the local proxy on `socks_port` (SOCKS5 and HTTP) for
+    /// apps set to use it (AdGuard upstream, browsers); apps see no VPN (#55, #27).
+    pub android_proxy_only: bool,
+    /// Android proxy: apps on this phone log in too (`lan_username`/`lan_password`),
+    /// so other apps cannot use it unseen to learn the server's address.
+    pub android_proxy_auth: bool,
     /// Engine log level.
     pub log_level: String,
     /// Where to download `geosite.dat`.
@@ -618,6 +624,8 @@ impl Default for Settings {
             tls_fingerprint: String::new(),
             android_apps_mode: AppsMode::All,
             android_apps: Vec::new(),
+            android_proxy_only: false,
+            android_proxy_auth: true,
             log_level: "info".into(),
             geosite_url: crate::geo::DEFAULT_GEOSITE_URL.into(),
             geoip_url: crate::geo::DEFAULT_GEOIP_URL.into(),

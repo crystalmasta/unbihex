@@ -547,6 +547,49 @@ impl Controller {
         self.journal.attach(instance.events(), info).await;
     }
 
+    /// Android without the VPN service (#55): the engine with one local
+    /// SOCKS5/HTTP port; the app's foreground service keeps the process alive.
+    pub async fn connect_mobile_proxy(
+        &self,
+        servers: &[Server],
+        settings: &Settings,
+        geo: &Geo,
+    ) -> Result<ConnectionInfo> {
+        let server = first(servers)?;
+        let mut guard = self.running.lock().await;
+        if guard.is_some() {
+            return Err(ClientError::State("уже подключено".into()));
+        }
+        self.health.set_params(settings.advanced_effective().health());
+        let config = build_config(servers, settings, geo, Target::MobileProxy)?;
+        self.note_geo(settings, geo);
+        let instance = Instance::start(config, PlatformHooks::default()).await.map_err(explain_start)?;
+        let info = ConnectionInfo {
+            server_id: server.id,
+            server_name: server.name.clone(),
+            group: group_names(servers, settings),
+            mode: "mobile_proxy".into(),
+            since: now_secs(),
+            socks_port: Some(settings.socks_port),
+            http_port: None,
+            external: false,
+        };
+        self.watch(&instance, &info).await;
+        *guard = Some(Running {
+            counters: Some(instance.counters()),
+            instance: Some(instance),
+            info: info.clone(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            routes: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            uplink: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            proxy: None,
+        });
+        tracing::info!("connected (mobile proxy on port {})", settings.socks_port);
+        Ok(info)
+    }
+
     /// Mobile (Android): starts the engine on a TUN descriptor from the VPN service.
     pub async fn connect_tun_fd(
         &self,
@@ -637,9 +680,16 @@ impl Controller {
         };
         let target = match running.info.mode.as_str() {
             "vpn" => Target::Mobile,
+            "mobile_proxy" => Target::MobileProxy,
             "tun" => Target::DesktopTun,
             _ => Target::DesktopProxy,
         };
+        // Android: the VPN service and the proxy without it are different starts.
+        if matches!(running.info.mode.as_str(), "vpn" | "mobile_proxy")
+            && (running.info.mode == "mobile_proxy") != (settings.android_proxy_only && cfg!(target_os = "android"))
+        {
+            return Err(ClientError::State("сменился режим: нужно переподключение".into()));
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if mode_name(settings.mode) != running.info.mode {
             return Err(ClientError::State("сменился режим: нужно переподключение".into()));

@@ -53,6 +53,8 @@ export function formSettings() {
     socks_port: port(f.socks_port.value, 10808),
     http_port: port(f.http_port.value, 10809),
     allow_lan: f.allow_lan.checked,
+    android_proxy_only: f.android_proxy_only.checked,
+    android_proxy_auth: f.android_proxy_auth.checked,
     lan_username: f.lan_username.value,
     lan_password: f.lan_password.value,
     dns_upstream: f.dns_upstream.value.split(/[\s,;]+/).filter(Boolean),

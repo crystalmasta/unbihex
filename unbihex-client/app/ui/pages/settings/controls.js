@@ -19,9 +19,13 @@ export function initControls() {
     f.auto_start_admin.disabled = !e.target.checked;
     f.auto_start_show_window.disabled = !e.target.checked;
   });
-  f.allow_lan.addEventListener("change", (e) => {
-    $("#lan-auth").hidden = !e.target.checked;
-  });
+  // The login is shown when someone needs it: LAN devices, or apps on an Android phone.
+  const lanAuth = () => {
+    const android = !$("#android-proxy").hidden;
+    $("#lan-auth").hidden = !(f.allow_lan.checked || (android && f.android_proxy_auth.checked));
+  };
+  f.allow_lan.addEventListener("change", lanAuth);
+  f.android_proxy_auth.addEventListener("change", lanAuth);
   // The ranges are the user's own only with "Своя".
   f.fragment_preset.addEventListener("change", (e) => {
     $("#fragment-custom").hidden = e.target.value !== "custom";
