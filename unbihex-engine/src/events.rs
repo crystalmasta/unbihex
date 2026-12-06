@@ -339,13 +339,16 @@ mod tests {
                     tag: "a".into(),
                     alive: Some(a_alive),
                     delay_ms: Some(900),
+                    smooth_ms: Some(900),
                 },
                 MemberState {
                     tag: "b".into(),
                     alive: Some(true),
                     delay_ms: Some(100),
+                    smooth_ms: Some(100),
                 },
             ],
+            switches: Vec::new(),
         };
         assert_eq!(e.member_used(&state("a", true)).as_deref(), Some("a"));
         e.member_used(&state("a", true));

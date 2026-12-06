@@ -49,6 +49,32 @@ pub struct MemberState {
     pub alive: Option<bool>,
     /// Delay of the last successful check.
     pub delay_ms: Option<u32>,
+    /// Delay smoothed over checks: what `leastPing` compares.
+    pub smooth_ms: Option<u32>,
+}
+
+/// One change of a balancer's current member, for the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BalancerSwitch {
+    /// Unix ms.
+    pub at_ms: u64,
+    /// The member before.
+    pub from: String,
+    /// The member after.
+    pub to: String,
+    /// Whether the member before worked then (`None`: not checked yet).
+    pub from_alive: Option<bool>,
+    /// Smoothed delay of the member before, then.
+    pub from_ms: Option<u32>,
+    /// Smoothed delay of the member after, then.
+    pub to_ms: Option<u32>,
+}
+
+/// Switches a balancer remembers (since its last build: a hot reload starts over).
+const HISTORY: usize = 20;
+
+fn millis(d: Duration) -> u32 {
+    u32::try_from(d.as_millis()).unwrap_or(u32::MAX)
 }
 
 /// A balancer's view of its members, for the UI.
@@ -60,6 +86,8 @@ pub struct BalancerState {
     pub current: Option<String>,
     /// Members in the configured order.
     pub members: Vec<MemberState>,
+    /// The last changes of `current`, oldest first.
+    pub switches: Vec<BalancerSwitch>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -137,6 +165,8 @@ struct Inner {
     /// When `current` last changed; `None` until the first change (the
     /// starting choice is not held).
     since: Mutex<Option<Instant>>,
+    /// The last [`HISTORY`] changes of `current`.
+    switches: Mutex<std::collections::VecDeque<BalancerSwitch>>,
     probe: Probe,
     /// Wakes the checker early: a connection through a member failed.
     recheck: Arc<Notify>,
@@ -232,6 +262,7 @@ impl BalancerOutbound {
             },
             current: AtomicUsize::new(0),
             since: Mutex::new(None),
+            switches: Mutex::default(),
             probe,
             recheck: Arc::new(Notify::new()),
         });
@@ -354,9 +385,29 @@ impl Inner {
 
     /// Makes `i` the current member; a change starts the dwell time.
     fn set_current(&self, i: usize) {
-        if self.current.swap(i, Ordering::Relaxed) != i {
-            *self.since.lock() = Some(Instant::now());
+        let prev = self.current.swap(i, Ordering::Relaxed);
+        if prev == i {
+            return;
         }
+        *self.since.lock() = Some(Instant::now());
+        let tag = |n: usize| self.members.get(n).map_or_else(String::new, |m| m.tag().to_string());
+        let switch = {
+            let health = self.health.lock();
+            let smooth = |n: usize| health.get(n).and_then(|h| h.smooth).map(millis);
+            BalancerSwitch {
+                at_ms: crate::events::now_ms(),
+                from: tag(prev),
+                to: tag(i),
+                from_alive: health.get(prev).and_then(|h| h.alive),
+                from_ms: smooth(prev),
+                to_ms: smooth(i),
+            }
+        };
+        let mut switches = self.switches.lock();
+        if switches.len() == HISTORY {
+            switches.pop_front();
+        }
+        switches.push_back(switch);
     }
 
     fn failed(&self, i: usize, e: &Error) {
@@ -491,11 +542,11 @@ impl Inner {
                 .map(|(m, h)| MemberState {
                     tag: m.tag().to_string(),
                     alive: h.alive,
-                    delay_ms: h
-                        .delay
-                        .map(|d| u32::try_from(d.as_millis()).unwrap_or(u32::MAX)),
+                    delay_ms: h.delay.map(millis),
+                    smooth_ms: h.smooth.map(millis),
                 })
                 .collect(),
+            switches: self.switches.lock().iter().cloned().collect(),
         }
     }
 }
@@ -858,6 +909,11 @@ mod tests {
         let st = lb.balancer().unwrap();
         assert_eq!(st.current.as_deref(), Some("b"));
         assert_eq!(st.members[0].alive, Some(false));
+        // The move is remembered with why: the one before did not answer.
+        assert_eq!(st.switches.len(), 1);
+        assert_eq!((st.switches[0].from.as_str(), st.switches[0].to.as_str()), ("a", "b"));
+        assert_eq!(st.switches[0].from_alive, Some(false));
+        assert!(st.switches[0].at_ms > 0);
         let before = a.conns.load(Ordering::SeqCst);
         lb.connect_tcp(&sess()).await.unwrap();
         assert_eq!(

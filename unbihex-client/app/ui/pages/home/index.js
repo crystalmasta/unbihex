@@ -4,7 +4,7 @@ import { $, $$, esc, fmtBytes, fmtDuration } from "../../shared/lib/index.js";
 import { pingServers } from "../../shared/api/index.js";
 import { refresh, render, store } from "../../shared/model/index.js";
 import { fillSelect, setHtml, toast } from "../../shared/ui/index.js";
-import { pingHtml, pingUsesProtocol, pinging, reachLine, selectedServer, serverDownText } from "../../entities/server/index.js";
+import { autoLiveHtml, pingHtml, pingUsesProtocol, pinging, reachLine, selectedServer, serverDownText } from "../../entities/server/index.js";
 import { MODE_HINTS, ROUTING_HINTS } from "../../entities/settings/index.js";
 import { quotaHtml } from "../../entities/subscription/index.js";
 import { activeTemplate, templates } from "../../entities/template/index.js";
@@ -119,6 +119,10 @@ export function renderHome() {
     reachEl.textContent = reach.text;
     reachEl.classList.toggle("bad", reach.bad);
   }
+  // Auto-select as it goes: its servers and the last switches with why.
+  const live = st.connected && !busy ? autoLiveHtml(st.auto, Math.floor(Date.now() / 1000)) : "";
+  $("#auto-live").hidden = !live;
+  if (live) setHtml($("#auto-live-body"), live);
   $("#power").setAttribute("aria-label", st.connected ? "Отключить" : "Подключить");
 
   const showStats = st.connected && !(st.info && st.info.external);

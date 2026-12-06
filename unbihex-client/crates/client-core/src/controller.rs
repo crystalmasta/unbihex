@@ -59,9 +59,88 @@ pub struct Status {
     pub server_down: Option<crate::health::ServerDown>,
     /// Whether traffic gets through the server (issue #68); None when not connected.
     pub reach: Option<crate::reach::ReachStatus>,
+    /// Auto-select as it goes: the group's servers and the last switches.
+    pub auto: Option<AutoView>,
     /// The routing preset's categories are missing from the rule databases: its
     /// rules are not applied (see [`crate::plan::preset_warnings`]).
     pub geo_warnings: Vec<String>,
+}
+
+/// One server of the auto-select group, as the balancer sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AutoMember {
+    /// Server name.
+    pub name: String,
+    /// New connections go to it now.
+    pub current: bool,
+    /// The last check or connection through it worked; None before any.
+    pub alive: Option<bool>,
+    /// Delay of the last successful check, ms.
+    pub delay_ms: Option<u32>,
+    /// Delay smoothed over checks, ms: what auto-select compares.
+    pub smooth_ms: Option<u32>,
+}
+
+/// One move of auto-select to another server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AutoSwitch {
+    /// Unix seconds.
+    pub at: u64,
+    /// Server before.
+    pub from: String,
+    /// Server after.
+    pub to: String,
+    /// Whether the server before worked then.
+    pub from_alive: Option<bool>,
+    /// Smoothed delays then, ms.
+    pub from_ms: Option<u32>,
+    /// Smoothed delay of the server after, ms.
+    pub to_ms: Option<u32>,
+}
+
+/// Auto-select for the window: the servers and the switches since the last
+/// (re)connect or hot reload, oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct AutoView {
+    /// The group in its configured order.
+    pub members: Vec<AutoMember>,
+    /// The last switches, oldest first.
+    pub switches: Vec<AutoSwitch>,
+}
+
+/// The view of the balancer `proxy`, its member tags (`proxy-N`) named by `group`.
+fn auto_view(b: &unbihex_engine::outbound::balancer::BalancerState, group: &[String]) -> AutoView {
+    let name = |tag: &str| {
+        tag.strip_prefix("proxy-")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| group.get(n).cloned())
+            .unwrap_or_else(|| tag.to_string())
+    };
+    AutoView {
+        members: b
+            .members
+            .iter()
+            .map(|m| AutoMember {
+                name: name(&m.tag),
+                current: b.current.as_deref() == Some(m.tag.as_str()),
+                alive: m.alive,
+                delay_ms: m.delay_ms,
+                smooth_ms: m.smooth_ms,
+            })
+            .collect(),
+        switches: b
+            .switches
+            .iter()
+            .map(|w| AutoSwitch {
+                at: w.at_ms / 1000,
+                from: name(&w.from),
+                to: name(&w.to),
+                from_alive: w.from_alive,
+                from_ms: w.from_ms,
+                to_ms: w.to_ms,
+            })
+            .collect(),
+    }
 }
 
 impl Status {
@@ -254,13 +333,16 @@ impl Controller {
             return Status::default();
         };
         let (pu, pd, du, dd) = r.counters.as_ref().map_or((0, 0, 0, 0), |c| c.snapshot());
-        let auto_server = r
+        let balancer = r
             .instance
             .as_ref()
-            .and_then(|i| i.balancers().into_iter().find(|b| b.tag == "proxy"))
-            .and_then(|b| b.current)
+            .and_then(|i| i.balancers().into_iter().find(|b| b.tag == "proxy"));
+        let auto_server = balancer
+            .as_ref()
+            .and_then(|b| b.current.as_deref())
             .and_then(|tag| tag.strip_prefix("proxy-")?.parse::<usize>().ok())
             .and_then(|n| r.info.group.get(n).cloned());
+        let auto = balancer.as_ref().map(|b| auto_view(b, &r.info.group));
         Status {
             connected: true,
             info: Some(r.info.clone()),
@@ -274,6 +356,7 @@ impl Controller {
                 self.reach.saw_download(pd, now_secs());
                 Some(self.reach.status())
             },
+            auto,
             geo_warnings: Vec::new(),
         }
     }
@@ -645,6 +728,69 @@ impl Controller {
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_view_names_members_and_switches() {
+        use unbihex_engine::outbound::balancer::*;
+
+        let state = BalancerState {
+            tag: "proxy".to_string(),
+            current: Some("proxy-1".to_string()),
+            members: vec![
+                MemberState {
+                    tag: "proxy-0".to_string(),
+                    alive: Some(false),
+                    delay_ms: None,
+                    smooth_ms: None,
+                },
+                MemberState {
+                    tag: "proxy-1".to_string(),
+                    alive: Some(true),
+                    delay_ms: Some(95),
+                    smooth_ms: Some(90),
+                },
+                MemberState {
+                    tag: "odd".to_string(),
+                    alive: None,
+                    delay_ms: None,
+                    smooth_ms: None,
+                },
+            ],
+            switches: vec![
+                BalancerSwitch {
+                    at_ms: 1_765_000_000_500,
+                    from: "proxy-0".to_string(),
+                    to: "proxy-1".to_string(),
+                    from_alive: Some(false),
+                    from_ms: None,
+                    to_ms: Some(90),
+                },
+            ],
+        };
+
+        let group = vec!["DE".to_string(), "NL".to_string()];
+
+        let v = auto_view(&state, &group);
+
+        assert_eq!(v.members.len(), 3);
+        assert_eq!(v.members[0].name, "DE");
+        assert!(!v.members[0].current);
+        assert_eq!(v.members[0].alive, Some(false));
+
+        assert_eq!(v.members[1].name, "NL");
+        assert!(v.members[1].current);
+        assert_eq!(v.members[1].smooth_ms, Some(90));
+        assert_eq!(v.members[1].delay_ms, Some(95));
+
+        assert_eq!(v.members[2].name, "odd");
+
+        assert_eq!(v.switches.len(), 1);
+        assert_eq!(v.switches[0].at, 1_765_000_000);
+        assert_eq!(v.switches[0].from, "DE");
+        assert_eq!(v.switches[0].to, "NL");
+        assert_eq!(v.switches[0].from_alive, Some(false));
+        assert_eq!(v.switches[0].to_ms, Some(90));
+    }
     use crate::links::parse_server;
 
     #[test]

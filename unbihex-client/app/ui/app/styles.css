@@ -152,6 +152,14 @@ select option { background: var(--surface); color: var(--text); }
 .status-sub { color: var(--muted); margin-top: 2px; min-height: 20px; }
 .status-reach { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .status-reach.bad { color: var(--bad); }
+.auto-live { margin-top: 8px; font-size: 13px; }
+.auto-live summary { cursor: pointer; color: var(--muted); }
+.auto-row { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.auto-row.current .auto-name { font-weight: 600; }
+.auto-row.current .auto-name::before { content: "● "; }
+.auto-delay { color: var(--muted); white-space: nowrap; }
+.auto-head { margin-top: 6px; color: var(--muted); }
+.auto-switches { margin: 4px 0 0; padding-left: 18px; color: var(--muted); }
 /* Operator whitelists (#57): amber button and a label under the status. */
 .wl-badge {
   margin-top: 8px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
