@@ -195,6 +195,17 @@ async fn vless_websocket_headers_against_sing_box() {
 /// padding (sing-box refuses both).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn naive_against_sing_box() {
+    naive_case(false).await;
+}
+
+/// The same over HTTP/3 (`quic: true`): sing-box's `naive` inbound listens on
+/// TCP and UDP (QUIC) on one port.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn naive_over_http3_against_sing_box() {
+    naive_case(true).await;
+}
+
+async fn naive_case(quic: bool) {
     use base64::Engine as _;
     let Some(bin) = std::env::var("SINGBOX_BIN").ok().filter(|p| !p.is_empty()) else {
         eprintln!("SINGBOX_BIN is not set: skipping the sing-box naive test");
@@ -233,7 +244,7 @@ async fn naive_against_sing_box() {
         certificates: vec![base64::engine::general_purpose::STANDARD.encode(ck.cert.der())],
         padding: true,
         fingerprint: None,
-        quic: false,
+        quic,
     };
     let build = |cfg: &NaiveConfig| {
         let server = ServerEndpoint {
@@ -246,9 +257,9 @@ async fn naive_against_sing_box() {
             .unwrap()
     };
     let ob = build(&cfg);
-    eprintln!("sing-box naive, padded");
+    eprintln!("sing-box naive, padded, quic={quic}");
     roundtrip(&ob, echo).await;
-    // A second stream on the same HTTP/2 connection.
+    // A second stream on the same connection.
     roundtrip(&ob, echo).await;
     assert!(ob.connect_udp(&session(echo)).await.is_err(), "naive has no UDP");
 
