@@ -19,6 +19,7 @@ panel-kernel = { path = "../kernel" }
 panel-network = { path = "../network" }
 panel-subscribers = { path = "../subscribers" }
 parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tracing = "0.1"

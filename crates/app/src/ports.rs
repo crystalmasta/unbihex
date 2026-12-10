@@ -8,7 +8,7 @@ use panel_catalog::{AllowedPlans, Plan};
 use panel_iam::{Admin, PasswordHash, PlainPassword, Role, Session};
 use panel_kernel::{AdminId, HostId, InboundId, PlanId, UnixTime, UserId};
 use panel_network::{Host, Inbound, InboundSpec};
-use panel_subscribers::{QuotaUsage, User, UserStatus};
+use panel_subscribers::{Device, PortalSession, QuotaUsage, Subscription, User, UserStatus};
 use serde_json::Value;
 
 use crate::events::Envelope;
@@ -86,6 +86,7 @@ pub trait UserRepo: Send + Sync {
     async fn next_queue_id(&self) -> Result<i64>;
     async fn get(&self, id: UserId) -> Result<Option<User>>;
     async fn by_username(&self, username: &str) -> Result<Option<User>>;
+    async fn by_telegram(&self, telegram_id: i64) -> Result<Option<User>>;
     /// The user with its credentials and queue; inserts or updates.
     async fn save(&self, user: &User, events: &[Envelope]) -> Result<()>;
     async fn delete(&self, id: UserId, events: &[Envelope]) -> Result<()>;
@@ -233,4 +234,30 @@ pub trait RealityKeys: Send + Sync {
 #[async_trait]
 pub trait AlertSink: Send + Sync {
     async fn send(&self, text: &str) -> Result<()>;
+}
+
+/// Subscription links, devices and portal sessions of users.
+#[async_trait]
+pub trait AccessRepo: Send + Sync {
+    async fn next_subscription_id(&self) -> Result<i64>;
+    /// The user's links, newest first.
+    async fn subscriptions(&self, user: UserId) -> Result<Vec<Subscription>>;
+    async fn subscription_by_token(&self, token: &str) -> Result<Option<Subscription>>;
+    /// Inserts or updates.
+    async fn save_subscription(&self, s: &Subscription) -> Result<()>;
+    /// Ordered by id.
+    async fn devices(&self, user: UserId) -> Result<Vec<Device>>;
+    /// A device with id 0 is inserted under a fresh id; returns the id.
+    async fn save_device(&self, d: &Device) -> Result<i64>;
+    /// False when the user has no such device.
+    async fn delete_device(&self, user: UserId, id: i64) -> Result<bool>;
+    async fn portal_session(&self, id: &str) -> Result<Option<PortalSession>>;
+    async fn save_portal_session(&self, s: &PortalSession) -> Result<()>;
+}
+
+/// Panel-wide settings, stored as JSON by key.
+#[async_trait]
+pub trait SettingsRepo: Send + Sync {
+    async fn get(&self, key: &str) -> Result<Option<Value>>;
+    async fn set(&self, key: &str, value: &Value) -> Result<()>;
 }

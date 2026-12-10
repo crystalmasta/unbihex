@@ -149,8 +149,14 @@ impl App {
         };
         let credentials = generate_credentials(self.random.as_ref(), now);
         let mut user = User::create(n, terms.as_ref(), credentials, now)?;
+        if let Some(tg) = input.telegram_id
+            && self.users.by_telegram(tg).await?.is_some()
+        {
+            return Err(AppError::conflict("This Telegram account belongs to another user"));
+        }
         self.check_quota(actor, None, user.data_limit(), true).await?;
         self.save_user(actor, &mut user).await?;
+        self.issue_subscription(user.id()).await?;
         Ok(user)
     }
 
@@ -178,6 +184,11 @@ impl App {
             telegram_id: input.telegram_id,
             disabled: input.disabled,
         };
+        if let Some(Some(tg)) = input.telegram_id
+            && self.users.by_telegram(tg).await?.is_some_and(|other| other.id() != id)
+        {
+            return Err(AppError::conflict("This Telegram account belongs to another user"));
+        }
         user.change(&changes, now)?;
         if input.data_limit.is_some() {
             self.check_quota(actor, Some(id), user.data_limit(), false).await?;

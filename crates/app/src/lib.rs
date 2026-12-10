@@ -11,6 +11,9 @@ pub mod formats;
 pub mod iam;
 pub mod limiter;
 pub mod network;
+pub mod portal;
+pub mod prefs;
+pub mod subscription;
 pub mod ports;
 pub mod subscribers;
 
@@ -25,7 +28,7 @@ pub use events::{DomainEvent, Envelope};
 
 use crate::alerts::Alerts;
 use crate::limiter::LoginLimiter;
-use crate::ports::{AdminRepo, AuditLog, Core, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UserRepo};
+use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UserRepo};
 
 /// Lifetimes of tokens and other knobs.
 #[derive(Clone, Debug)]
@@ -38,11 +41,15 @@ pub struct Settings {
     pub totp_issuer: String,
     /// VLESS flow every user gets in the core (`xtls-rprx-vision` or empty).
     pub vless_flow: String,
+    /// Bot token for Telegram logins into the portal (and alarms).
+    pub telegram_bot_token: Option<String>,
+    /// Portal sessions, days.
+    pub portal_days: i64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { access_minutes: 15, refresh_days: 30, totp_issuer: "Unbihex Panel".into(), vless_flow: "xtls-rprx-vision".into() }
+        Settings { access_minutes: 15, refresh_days: 30, totp_issuer: "Unbihex Panel".into(), vless_flow: "xtls-rprx-vision".into(), telegram_bot_token: None, portal_days: 30 }
     }
 }
 
@@ -58,6 +65,9 @@ pub struct App {
     pub outbox: Arc<dyn Outbox>,
     pub core: Arc<dyn Core>,
     pub keys: Arc<dyn RealityKeys>,
+    pub access: Arc<dyn AccessRepo>,
+    /// Panel settings (`prefs::PanelSettings`).
+    pub prefs: Arc<dyn SettingsRepo>,
     pub alerts: Alerts,
     pub hasher: Arc<dyn PasswordHasher>,
     pub tokens: Arc<dyn TokenService>,

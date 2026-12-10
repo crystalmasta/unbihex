@@ -166,6 +166,14 @@ impl UserRepo for SqliteUsers {
         }
     }
 
+    async fn by_telegram(&self, telegram_id: i64) -> Result<Option<User>> {
+        let row = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM users WHERE telegram_id = ?")).bind(telegram_id).fetch_optional(&self.0).await?;
+        match row {
+            Some(r) => Ok(Some(self.load(r).await?)),
+            None => Ok(None),
+        }
+    }
+
     /// In one transaction:
     /// 1. `INSERT INTO users ({COLUMNS}) VALUES (19 x ?) ON CONFLICT(id) DO UPDATE SET` every column
     ///    but `id` and `created_at` `= excluded.<column>`; binds from `user.state()` in COLUMNS order

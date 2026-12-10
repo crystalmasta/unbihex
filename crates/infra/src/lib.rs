@@ -2,6 +2,7 @@
 //! clock and the OS random source. Repositories store an aggregate together with its event
 //! envelopes (audit log and outbox) in one transaction.
 
+mod access;
 mod admins;
 mod audit;
 mod hosts;
@@ -10,6 +11,7 @@ mod keys;
 mod outbox;
 mod plans;
 mod sessions;
+mod settings;
 mod users;
 
 use std::str::FromStr;
@@ -25,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{SqliteConnection, SqlitePool};
 
+pub use access::SqliteAccess;
 pub use admins::SqliteAdmins;
 pub use audit::SqliteAudit;
 pub use hosts::SqliteHosts;
@@ -33,6 +36,7 @@ pub use keys::{TelegramAlerts, X25519Keys};
 pub use outbox::SqliteOutbox;
 pub use plans::SqlitePlans;
 pub use sessions::SqliteSessions;
+pub use settings::SqliteSettings;
 pub use users::SqliteUsers;
 
 /// Opens (creating when missing) and migrates the database.
@@ -62,6 +66,8 @@ pub struct Repos {
     pub inbounds: Arc<SqliteInbounds>,
     pub hosts: Arc<SqliteHosts>,
     pub outbox: Arc<SqliteOutbox>,
+    pub access: Arc<SqliteAccess>,
+    pub settings: Arc<SqliteSettings>,
 }
 
 impl Repos {
@@ -75,6 +81,8 @@ impl Repos {
             inbounds: Arc::new(SqliteInbounds(pool.clone())),
             hosts: Arc::new(SqliteHosts(pool.clone())),
             outbox: Arc::new(SqliteOutbox(pool.clone())),
+            access: Arc::new(SqliteAccess(pool.clone())),
+            settings: Arc::new(SqliteSettings(pool.clone())),
         }
     }
 }
