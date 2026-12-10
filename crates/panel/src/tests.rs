@@ -463,3 +463,192 @@ async fn reset_traffic_and_delete() {
     assert_eq!(body["total"], 3, "create, reset, delete");
     assert_eq!(body["items"][0]["action"], "user.delete");
 }
+
+// Stage 3: the core follows the panel.
+
+mod core_e2e {
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use unbihex_engine::config::TlsConfig;
+    use unbihex_engine::outbound::tls::TlsClient;
+    use unbihex_engine::outbound::vless::VlessOutbound;
+    use unbihex_engine::outbound::{Outbound, ServerEndpoint};
+    use unbihex_engine::session::{Network, Session};
+
+    use super::*;
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    /// Echoes every TCP connection back.
+    async fn tcp_echo() -> std::net::SocketAddr {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let (mut r, mut w) = s.split();
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+        addr
+    }
+
+    /// A VLESS client with Vision (the panel's default flow) trusting the inbound's certificate.
+    fn client(port: u16, cert: rustls_pki_types::CertificateDer<'static>, uuid: &str) -> VlessOutbound {
+        let tls_cfg = TlsConfig {
+            enabled: true,
+            sni: Some("vless.test".into()),
+            alpn: vec![],
+            pinned_sha256: vec![],
+            allow_insecure: false,
+            trusted_sha256: Vec::new(),
+            fingerprint: None,
+        };
+        let tls = TlsClient::with_extra_roots(&tls_cfg, "vless.test", vec![cert]).unwrap();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let endpoint = ServerEndpoint { host: "vless.test".into(), port, addrs: vec![addr], via: None };
+        VlessOutbound::from_parts("proxy", *uuid::Uuid::parse_str(uuid).unwrap().as_bytes(), endpoint, Some(tls), Default::default()).with_vision(true)
+    }
+
+    fn session(target: std::net::SocketAddr) -> Session {
+        Session { network: Network::Tcp, source: None, target: target.into(), inbound_tag: "t".into(), sniffed: None }
+    }
+
+    async fn get_user(admin: &Router, t: &str, id: i64) -> Value {
+        call(admin, "GET", &format!("/api/v1/users/{id}"), Some(t), None).await.1
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_core_follows_the_panel() {
+        let (admin, _public, app) = app().await;
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+
+        // A TLS inbound on a free port, with a self-signed certificate.
+        let ck = rcgen::generate_simple_self_signed(vec!["vless.test".into()]).unwrap();
+        let dir = std::env::temp_dir().join(format!("panel-e2e-{}", rand_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::fs::write(&cert, ck.cert.pem()).unwrap();
+        std::fs::write(&key, ck.signing_key.serialize_pem()).unwrap();
+        let port = free_port();
+        let body = json!({ "tag": "main", "listen": "127.0.0.1", "port": port,
+            "security": { "type": "tls", "certificate_file": cert, "key_file": key } });
+        let (status, view) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{view}");
+
+        // A user; the outbox brings it into the core.
+        let (status, user) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "alice", "data_limit": 1_000_000 }))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = user["id"].as_i64().unwrap();
+        let uuid = user["credentials"].as_array().unwrap().iter().find(|c| c["protocol"] == "vless").unwrap()["secret"].as_str().unwrap().to_owned();
+        assert_eq!(app.pump_core().await.unwrap(), 1);
+
+        // Through the core to an echo server.
+        let echo = tcp_echo().await;
+        let ob = client(port, ck.cert.der().clone(), &uuid);
+        let mut s = ob.connect_tcp(&session(echo)).await.unwrap();
+        s.write_all(&[7u8; 1000]).await.unwrap();
+        s.flush().await.unwrap();
+        let mut back = vec![0u8; 1000];
+        tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back)).await.unwrap().unwrap();
+        assert_eq!(back, vec![7u8; 1000]);
+
+        // Its traffic reaches the user; it is online while the connection is open.
+        app.collect_usage().await.unwrap();
+        let u = get_user(&admin, &t, id).await;
+        assert_eq!(u["used_traffic"], 2000, "1000 up and 1000 down");
+        assert!(u["online_at"].as_i64().is_some());
+        let (_, online) = call(&admin, "GET", "/api/v1/system/online", Some(&t), None).await;
+        assert_eq!(online[0]["user_id"], id);
+
+        // Disabled in the panel: the open connection ends, new ones are refused.
+        let (status, _) = call(&admin, "PATCH", &format!("/api/v1/users/{id}"), Some(&t), Some(json!({ "disabled": true }))).await;
+        assert_eq!(status, StatusCode::OK);
+        app.pump_core().await.unwrap();
+        let mut buf = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await.expect("still open");
+        assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
+        let again = ob.connect_tcp(&session(echo)).await;
+        if let Ok(mut s2) = again {
+            let _ = s2.write_all(b"x").await;
+            let r = tokio::time::timeout(Duration::from_secs(5), s2.read(&mut buf)).await.expect("no answer");
+            assert!(matches!(r, Ok(0) | Err(_)), "a disabled user got through");
+        }
+
+        // The traffic limit: used up, the user is limited and leaves the core.
+        let (status, _) = call(&admin, "PATCH", &format!("/api/v1/users/{id}"), Some(&t), Some(json!({ "disabled": false, "data_limit": 2000 }))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(get_user(&admin, &t, id).await["status"], "limited");
+        app.pump_core().await.unwrap();
+
+        // Deleting the inbound stops its listener.
+        let (status, _) = call(&admin, "DELETE", &format!("/api/v1/inbounds/{}", view["id"]), Some(&t), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "nobody listens any more");
+    }
+
+    fn rand_suffix() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64
+    }
+}
+
+#[tokio::test]
+async fn reality_inbounds_get_keys_and_never_show_the_private_one() {
+    let (admin, _public, _app) = app().await;
+    let t = token(&admin, OWNER.0, OWNER.1).await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let body = json!({ "tag": "reality", "listen": "127.0.0.1", "port": port,
+        "security": { "type": "reality", "dest": "www.example.com:443", "server_names": ["www.example.com"] } });
+    let (status, v) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(v["security"]["type"], "reality");
+    assert_eq!(v["security"]["public_key"].as_str().unwrap().len(), 43, "32 bytes in base64url");
+    assert_eq!(v["security"]["short_ids"].as_array().unwrap()[0].as_str().unwrap().len(), 8);
+    assert!(v.to_string().find("private").is_none(), "the private key stays in the panel");
+    let (status, _) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "tag in use");
+    let bad = json!({ "tag": "x", "port": 443, "security": { "type": "reality", "dest": "no-port", "server_names": ["a"] } });
+    let (status, b) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(bad)).await;
+    assert_eq!((status, b["message"].as_str()), (StatusCode::BAD_REQUEST, Some("REALITY dest must be host:port")));
+
+    let r = token(&admin, OWNER.0, OWNER.1).await;
+    let (status, list) = call(&admin, "GET", "/api/v1/inbounds", Some(&r), None).await;
+    assert_eq!((status, list.as_array().unwrap().len()), (StatusCode::OK, 1));
+}
+
+#[tokio::test]
+async fn hosts_belong_to_inbounds_and_go_with_them() {
+    let (admin, _public, _app) = app().await;
+    let t = token(&admin, OWNER.0, OWNER.1).await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let body = json!({ "tag": "main", "listen": "127.0.0.1", "port": port,
+        "security": { "type": "reality", "dest": "www.example.com:443", "server_names": ["www.example.com"] } });
+    let (_, inbound) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(body)).await;
+    let iid = inbound["id"].as_i64().unwrap();
+
+    let host = json!({ "inbound_id": iid, "remark": "NL {USERNAME}", "address": "nl.example.com", "fingerprint": "chrome" });
+    let (status, h) = call(&admin, "POST", "/api/v1/hosts", Some(&t), Some(host)).await;
+    assert_eq!(status, StatusCode::CREATED, "{h}");
+    assert_eq!((h["port"].clone(), h["enabled"].clone()), (Value::Null, json!(true)));
+    let hid = h["id"].as_i64().unwrap();
+    let (status, _) = call(&admin, "POST", "/api/v1/hosts", Some(&t), Some(json!({ "inbound_id": 999, "remark": "x", "address": "a" }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no such inbound");
+
+    let changed = json!({ "inbound_id": iid, "remark": "NL", "address": "1.2.3.4", "port": 8443 });
+    let (status, h) = call(&admin, "PUT", &format!("/api/v1/hosts/{hid}"), Some(&t), Some(changed)).await;
+    assert_eq!((status, h["port"].clone(), h["address"].clone()), (StatusCode::OK, json!(8443), json!("1.2.3.4")));
+    let (_, list) = call(&admin, "GET", &format!("/api/v1/hosts?inbound_id={iid}"), Some(&t), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let (status, _) = call(&admin, "DELETE", &format!("/api/v1/inbounds/{iid}"), Some(&t), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = call(&admin, "GET", "/api/v1/hosts", Some(&t), None).await;
+    assert!(list.as_array().unwrap().is_empty(), "hosts go with their inbound");
+    let (_, audit) = call(&admin, "GET", "/api/v1/audit?action=inbound.*", Some(&t), None).await;
+    assert_eq!(audit["total"], 2, "create and delete");
+}

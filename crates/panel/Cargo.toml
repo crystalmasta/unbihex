@@ -26,7 +26,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 
 [dev-dependencies]
 http-body-util = "0.1"
+rcgen = "0.14"
+rustls-pki-types = "1"
+uuid = "1"
+unbihex-engine = { path = "../../../unbihex/unbihex-engine", features = ["server", "test-util"] }
 panel-iam = { path = "../iam" }
 panel-kernel = { path = "../kernel" }
 serde_json = "1"
+tokio = { version = "1", features = ["io-util"] }
 tower = { version = "0.5", features = ["util"] }
