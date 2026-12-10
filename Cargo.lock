@@ -83,6 +83,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "async-trait"
+version = "0.1.92"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "atoi"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1157,6 +1168,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "panel-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "panel-catalog",
+ "panel-iam",
+ "panel-kernel",
+ "panel-subscribers",
+ "parking_lot",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "panel-catalog"
 version = "0.1.0"
 dependencies = [
@@ -1174,6 +1200,27 @@ dependencies = [
  "sha1",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "panel-infra"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bcrypt",
+ "jsonwebtoken",
+ "panel-app",
+ "panel-catalog",
+ "panel-iam",
+ "panel-kernel",
+ "panel-subscribers",
+ "rand",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

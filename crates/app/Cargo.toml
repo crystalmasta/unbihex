@@ -1,0 +1,19 @@
+[package]
+name = "panel-app"
+description = "Application layer of the Unbihex panel: use cases, ports, rights, event envelopes and the audit projection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+panel-catalog = { path = "../catalog" }
+panel-iam = { path = "../iam" }
+panel-kernel = { path = "../kernel" }
+panel-subscribers = { path = "../subscribers" }
+parking_lot = "0.12"
+serde_json = "1"
+tracing = "0.1"

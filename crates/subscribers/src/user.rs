@@ -219,8 +219,9 @@ fn check_limits(values: &[Option<i64>]) -> Result<(), UserError> {
 
 impl User {
     /// A new user: `Disabled` when asked, else `OnHold` with an on_hold duration, else its
-    /// status follows the limits.
-    pub fn create(n: NewUser, credentials: Vec<Credential>, now: UnixTime) -> Result<User, UserError> {
+    /// status follows the limits. A plan, when given, overrides the limits of `n`. The only
+    /// event is `Created`.
+    pub fn create(n: NewUser, plan: Option<&PlanTerms>, credentials: Vec<Credential>, now: UnixTime) -> Result<User, UserError> {
         check_limits(&[n.device_limit, n.ip_limit, n.on_hold_duration])?;
         let status = if n.disabled {
             UserStatus::Disabled
@@ -255,8 +256,11 @@ impl User {
             },
             events: Vec::new(),
         };
+        if let Some(t) = plan {
+            u.apply_terms(t, now, false);
+        }
         u.s.status = u.computed_status(now);
-        u.events.push(UserEvent::Created { user: u.s.id, username: u.s.username.to_string() });
+        u.events = vec![UserEvent::Created { user: u.s.id, username: u.s.username.to_string() }];
         Ok(u)
     }
 
@@ -543,7 +547,7 @@ mod tests {
     }
 
     fn user() -> User {
-        let mut u = User::create(new_user(), Vec::new(), NOW).unwrap();
+        let mut u = User::create(new_user(), None, Vec::new(), NOW).unwrap();
         u.take_events();
         u
     }
@@ -576,18 +580,27 @@ mod tests {
 
     #[test]
     fn a_new_user_gets_its_status_and_one_event() {
-        let mut u = User::create(new_user(), Vec::new(), NOW).unwrap();
+        let mut u = User::create(new_user(), None, Vec::new(), NOW).unwrap();
         assert_eq!(u.status(), UserStatus::Active);
         assert_eq!(u.take_events(), vec![UserEvent::Created { user: UserId(1), username: "alice".into() }]);
 
-        let hold = User::create(NewUser { on_hold_duration: Some(DAY), ..new_user() }, Vec::new(), NOW).unwrap();
+        let hold = User::create(NewUser { on_hold_duration: Some(DAY), ..new_user() }, None, Vec::new(), NOW).unwrap();
         assert_eq!(hold.status(), UserStatus::OnHold);
-        let off = User::create(NewUser { disabled: true, on_hold_duration: Some(DAY), ..new_user() }, Vec::new(), NOW).unwrap();
+        let off = User::create(NewUser { disabled: true, on_hold_duration: Some(DAY), ..new_user() }, None, Vec::new(), NOW).unwrap();
         assert_eq!(off.status(), UserStatus::Disabled);
-        let gone = User::create(NewUser { expire_at: Some(NOW), ..new_user() }, Vec::new(), NOW).unwrap();
+        let gone = User::create(NewUser { expire_at: Some(NOW), ..new_user() }, None, Vec::new(), NOW).unwrap();
         assert_eq!(gone.status(), UserStatus::Expired);
-        let bad = User::create(NewUser { device_limit: Some(-1), ..new_user() }, Vec::new(), NOW);
+        let bad = User::create(NewUser { device_limit: Some(-1), ..new_user() }, None, Vec::new(), NOW);
         assert_eq!(bad.unwrap_err(), UserError::NegativeLimit);
+    }
+
+    #[test]
+    fn a_plan_at_creation_overrides_the_limits_quietly() {
+        let mut u = User::create(new_user(), Some(&plan()), Vec::new(), NOW).unwrap();
+        assert_eq!((u.s.plan, u.data_limit(), u.s.expire_at), (Some(PlanId(7)), Some(gb(50)), Some(NOW.plus_days(30))));
+        assert_eq!(u.take_events().len(), 1, "only Created");
+        let h = User::create(NewUser { on_hold_duration: Some(DAY), ..new_user() }, Some(&plan()), Vec::new(), NOW).unwrap();
+        assert_eq!((h.status(), h.s.on_hold_duration), (UserStatus::OnHold, Some(30 * DAY)));
     }
 
     #[test]

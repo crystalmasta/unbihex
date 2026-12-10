@@ -97,7 +97,7 @@ mod tests {
             note: None,
             disabled: false,
         };
-        let u = User::create(n, Vec::new(), UnixTime(0)).unwrap();
+        let u = User::create(n, None, Vec::new(), UnixTime(0)).unwrap();
         assert!(Viewer::Owner.can_manage(&u));
         assert!(Viewer::Reseller(AdminId(5)).can_manage(&u));
         assert!(!Viewer::Reseller(AdminId(6)).can_manage(&u));

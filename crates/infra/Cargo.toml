@@ -1,0 +1,28 @@
+[package]
+name = "panel-infra"
+description = "Infrastructure of the Unbihex panel: SQLite repositories, bcrypt, JWT, clock and randomness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+bcrypt = "0.17"
+jsonwebtoken = "9"
+panel-app = { path = "../app" }
+panel-catalog = { path = "../catalog" }
+panel-iam = { path = "../iam" }
+panel-kernel = { path = "../kernel" }
+panel-subscribers = { path = "../subscribers" }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+tokio = { version = "1", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

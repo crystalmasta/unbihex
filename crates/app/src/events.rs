@@ -1,0 +1,133 @@
+//! Domain events of every context in one envelope (when, by whom, from where) and the audit
+//! projection: the only place that decides what the audit log says about an event.
+
+use panel_catalog::CatalogEvent;
+use panel_iam::IamEvent;
+use panel_kernel::{AdminId, UnixTime};
+use panel_subscribers::UserEvent;
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomainEvent {
+    Iam(IamEvent),
+    Catalog(CatalogEvent),
+    Subscribers(UserEvent),
+}
+
+/// An event with its circumstances; repositories store envelopes (audit log and outbox) in the
+/// same transaction as the aggregate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    pub at: UnixTime,
+    /// The admin who did it; `None` for the system.
+    pub actor: Option<AdminId>,
+    /// The actor's name, or the name typed in a failed login.
+    pub actor_name: Option<String>,
+    pub ip: Option<String>,
+    pub event: DomainEvent,
+}
+
+impl Envelope {
+    /// Stable name of the event in the outbox: `iam.logged_in`, `user.status_changed`, …
+    pub fn kind(&self) -> &'static str {
+        match &self.event {
+            DomainEvent::Iam(e) => match e {
+                IamEvent::AdminBootstrapped { .. } => "iam.admin_bootstrapped",
+                IamEvent::AdminCreated { .. } => "iam.admin_created",
+                IamEvent::AdminUpdated { .. } => "iam.admin_updated",
+                IamEvent::AdminDeleted { .. } => "iam.admin_deleted",
+                IamEvent::PasswordChanged { .. } => "iam.password_changed",
+                IamEvent::TotpEnabled { .. } => "iam.totp_enabled",
+                IamEvent::TotpDisabled { .. } => "iam.totp_disabled",
+                IamEvent::LoggedIn { .. } => "iam.logged_in",
+                IamEvent::LoginFailed { .. } => "iam.login_failed",
+                IamEvent::LoggedOut { .. } => "iam.logged_out",
+                IamEvent::RefreshReused { .. } => "iam.refresh_reused",
+            },
+            DomainEvent::Catalog(e) => match e {
+                CatalogEvent::PlanCreated { .. } => "catalog.plan_created",
+                CatalogEvent::PlanUpdated { .. } => "catalog.plan_updated",
+                CatalogEvent::PlanDeleted { .. } => "catalog.plan_deleted",
+                CatalogEvent::AllowedPlansSet { .. } => "catalog.allowed_plans_set",
+            },
+            DomainEvent::Subscribers(e) => match e {
+                UserEvent::Created { .. } => "user.created",
+                UserEvent::Updated { .. } => "user.updated",
+                UserEvent::Deleted { .. } => "user.deleted",
+                UserEvent::TrafficReset { .. } => "user.traffic_reset",
+                UserEvent::CredentialsRevoked { .. } => "user.credentials_revoked",
+                UserEvent::Extended { .. } => "user.extended",
+                UserEvent::TrafficAdded { .. } => "user.traffic_added",
+                UserEvent::PlanApplied { .. } => "user.plan_applied",
+                UserEvent::PlanQueued { .. } => "user.plan_queued",
+                UserEvent::PlanUnqueued { .. } => "user.plan_unqueued",
+                UserEvent::NextPlanStarted { .. } => "user.next_plan_started",
+                UserEvent::StatusChanged { .. } => "user.status_changed",
+            },
+        }
+    }
+
+    /// The event as JSON for the outbox.
+    pub fn payload(&self) -> Value {
+        json!({ "kind": self.kind(), "event": format!("{:?}", self.event) })
+    }
+}
+
+/// One line of the audit log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditRecord {
+    pub action: &'static str,
+    pub target: Option<String>,
+    pub details: Option<Value>,
+}
+
+fn rec(action: &'static str, target: String, details: Option<Value>) -> Option<AuditRecord> {
+    Some(AuditRecord { action, target: Some(target), details })
+}
+
+/// What the audit log says about an event; `None` for events it does not record (status
+/// changes the limits caused, for example).
+pub fn audit_record(e: &DomainEvent) -> Option<AuditRecord> {
+    match e {
+        DomainEvent::Iam(e) => match e {
+            IamEvent::AdminBootstrapped { admin } => rec("admin.bootstrap", format!("admin:{admin}"), None),
+            IamEvent::AdminCreated { admin, username, role } => {
+                rec("admin.create", format!("admin:{admin}"), Some(json!({ "username": username, "role": role.as_str() })))
+            }
+            IamEvent::AdminUpdated { admin, fields } => rec("admin.update", format!("admin:{admin}"), Some(json!({ "fields": fields }))),
+            IamEvent::AdminDeleted { admin, username } => rec("admin.delete", format!("admin:{admin}"), Some(json!({ "username": username }))),
+            IamEvent::PasswordChanged { admin } => rec("auth.password", format!("admin:{admin}"), None),
+            IamEvent::TotpEnabled { admin } => rec("auth.totp_enable", format!("admin:{admin}"), None),
+            IamEvent::TotpDisabled { admin } => rec("auth.totp_disable", format!("admin:{admin}"), None),
+            IamEvent::LoggedIn { session, .. } => rec("auth.login", format!("session:{session}"), None),
+            IamEvent::LoginFailed { .. } => Some(AuditRecord { action: "auth.login_failed", target: None, details: None }),
+            IamEvent::LoggedOut { session, .. } => rec("auth.logout", format!("session:{session}"), None),
+            IamEvent::RefreshReused { session, .. } => rec("auth.refresh_reused", format!("session:{session}"), None),
+        },
+        DomainEvent::Catalog(e) => match e {
+            CatalogEvent::PlanCreated { plan, name } => rec("plan.create", format!("plan:{plan}"), Some(json!({ "name": name }))),
+            CatalogEvent::PlanUpdated { plan, fields } => rec("plan.update", format!("plan:{plan}"), Some(json!({ "fields": fields }))),
+            CatalogEvent::PlanDeleted { plan } => rec("plan.delete", format!("plan:{plan}"), None),
+            CatalogEvent::AllowedPlansSet { admin, plans } => {
+                let ids: Vec<i64> = plans.iter().map(|p| p.0).collect();
+                rec("admin.plans", format!("admin:{admin}"), Some(json!({ "plan_ids": ids })))
+            }
+        },
+        DomainEvent::Subscribers(e) => match e {
+            UserEvent::Created { user, username } => rec("user.create", format!("user:{user}"), Some(json!({ "username": username }))),
+            UserEvent::Updated { user, fields } => rec("user.update", format!("user:{user}"), Some(json!({ "fields": fields }))),
+            UserEvent::Deleted { user, username } => rec("user.delete", format!("user:{user}"), Some(json!({ "username": username }))),
+            UserEvent::TrafficReset { user } => rec("user.reset", format!("user:{user}"), None),
+            UserEvent::CredentialsRevoked { user } => rec("user.revoke", format!("user:{user}"), None),
+            UserEvent::Extended { user, days } => rec("user.extend", format!("user:{user}"), Some(json!({ "days": days }))),
+            UserEvent::TrafficAdded { user, bytes } => rec("user.add_traffic", format!("user:{user}"), Some(json!({ "bytes": bytes }))),
+            UserEvent::PlanApplied { user, plan, carry_over } => {
+                rec("user.plan", format!("user:{user}"), Some(json!({ "plan_id": plan.0, "carry_over": carry_over })))
+            }
+            UserEvent::PlanQueued { user, plan, .. } => rec("user.plan_queue", format!("user:{user}"), Some(json!({ "plan_id": plan.0 }))),
+            UserEvent::PlanUnqueued { user, queued } => rec("user.plan_unqueue", format!("user:{user}"), Some(json!({ "queued_id": queued }))),
+            UserEvent::NextPlanStarted { user, plan } => rec("user.plan_next", format!("user:{user}"), Some(json!({ "plan_id": plan.0 }))),
+            UserEvent::StatusChanged { .. } => None,
+        },
+    }
+}
