@@ -17,10 +17,15 @@ axum = { version = "0.8", features = ["macros"] }
 base64 = "0.22"
 bcrypt = "0.17"
 chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+data-encoding = "2"
+hmac = "0.12"
 jsonwebtoken = "9"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+parking_lot = "0.12"
+sha1 = "0.10"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "macros", "migrate"] }
 thiserror = "2"

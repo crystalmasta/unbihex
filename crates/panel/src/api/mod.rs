@@ -1,12 +1,19 @@
-//! REST API with Marzban's paths (`app/routers`).
+//! Routers of the two listeners.
 
-mod admin;
+pub mod v1;
 
 use axum::Router;
+use axum::http::StatusCode;
 
 use crate::AppState;
 
-/// Every route, with the state.
-pub fn router(state: AppState) -> Router {
-    Router::new().merge(admin::routes()).with_state(state)
+/// The admin listener: API v1 (the admin UI comes in stage 9).
+pub fn admin_router(state: AppState) -> Router {
+    Router::new().nest("/api/v1", v1::routes()).with_state(state)
+}
+
+/// The public listener: subscriptions and the client portal (stage 4). Anything else is a
+/// bare 404 that says nothing about what runs here.
+pub fn public_router(state: AppState) -> Router {
+    Router::new().fallback(|| async { StatusCode::NOT_FOUND }).with_state(state)
 }
