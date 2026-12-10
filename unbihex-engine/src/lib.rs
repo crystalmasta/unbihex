@@ -91,6 +91,18 @@ pub struct Instance {
     /// What a hot reload must not change (inbounds, DNS, limits).
     fixed: String,
     geo: parking_lot::Mutex<rules::GeoCache>,
+    #[cfg(feature = "server")]
+    server: ServerControl,
+}
+
+/// What the `server` feature needs to change users and inbounds while running.
+#[cfg(feature = "server")]
+struct ServerControl {
+    users: Arc<inbound::users::UserRegistry>,
+    /// VLESS inbounds by tag: each stops with its own token (a child of the instance's).
+    inbounds: parking_lot::Mutex<std::collections::HashMap<String, (CancellationToken, JoinHandle<()>)>>,
+    handshake: Duration,
+    handshakes: Arc<tokio::sync::Semaphore>,
 }
 
 /// The parts of a config that a hot reload cannot change.
@@ -261,6 +273,13 @@ impl Instance {
             }),
             fixed: fixed_part(&config),
             geo: parking_lot::Mutex::new(geo),
+            #[cfg(feature = "server")]
+            server: ServerControl {
+                users: Arc::new(inbound::users::UserRegistry::new()),
+                inbounds: parking_lot::Mutex::new(std::collections::HashMap::new()),
+                handshake,
+                handshakes: handshakes.clone(),
+            },
         };
 
         for ic in &config.inbounds {
@@ -296,16 +315,11 @@ impl Instance {
                     ))
                 }),
                 #[cfg(feature = "server")]
-                InboundConfig::Vless(c) => inbound::vless::bind(c).await.map(|(l, server)| {
-                    tokio::spawn(inbound::vless::serve(
-                        l,
-                        server,
-                        dispatcher.clone(),
-                        handshake,
-                        handshakes.clone(),
-                        cancel.clone(),
-                    ))
-                }),
+                InboundConfig::Vless(c) => match instance.add_inbound(c.clone()).await {
+                    // Tracked with the inbounds added later.
+                    Ok(()) => continue,
+                    Err(e) => Err(e),
+                },
                 InboundConfig::Tun(c) => {
                     if !c.dns_hijack {
                         tracing::warn!(
@@ -448,10 +462,69 @@ impl Instance {
         self.dispatcher.events().clone()
     }
 
+    /// The live user table of the VLESS inbounds (SPEC §16.4).
+    #[cfg(feature = "server")]
+    pub fn users(&self) -> Arc<inbound::users::UserRegistry> {
+        self.server.users.clone()
+    }
+
+    /// Starts a VLESS inbound while the others keep running. Its config users join the
+    /// shared table. A tag in use is an error.
+    #[cfg(feature = "server")]
+    pub async fn add_inbound(&self, cfg: config::VlessInboundConfig) -> Result<()> {
+        cfg.validate()?;
+        if self.server.inbounds.lock().contains_key(&cfg.tag) {
+            return Err(Error::config(format!("inbound {}: tag in use", cfg.tag)));
+        }
+        let (listener, server) = inbound::vless::bind(&cfg, self.server.users.clone()).await?;
+        let token = self.cancel.child_token();
+        let task = tokio::spawn(inbound::vless::serve(
+            listener,
+            server,
+            self.dispatcher.clone(),
+            self.server.handshake,
+            self.server.handshakes.clone(),
+            token.clone(),
+        ));
+        let mut inbounds = self.server.inbounds.lock();
+        if inbounds.contains_key(&cfg.tag) {
+            // Lost a race with another add of the same tag.
+            token.cancel();
+            return Err(Error::config(format!("inbound {}: tag in use", cfg.tag)));
+        }
+        inbounds.insert(cfg.tag, (token, task));
+        Ok(())
+    }
+
+    /// Stops a VLESS inbound: its listener closes and its connections end. False for an
+    /// unknown tag.
+    #[cfg(feature = "server")]
+    pub fn remove_inbound(&self, tag: &str) -> bool {
+        match self.server.inbounds.lock().remove(tag) {
+            Some((token, _task)) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Tags of the running VLESS inbounds, sorted.
+    #[cfg(feature = "server")]
+    pub fn inbound_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = self.server.inbounds.lock().keys().cloned().collect();
+        tags.sort();
+        tags
+    }
+
     /// Stops all inbounds and waits up to 5 seconds for their tasks.
     pub async fn shutdown(self) {
         self.cancel.cancel();
-        for mut t in self.tasks {
+        #[allow(unused_mut)]
+        let mut tasks = self.tasks;
+        #[cfg(feature = "server")]
+        tasks.extend(self.server.inbounds.into_inner().into_values().map(|(_, t)| t));
+        for mut t in tasks {
             if tokio::time::timeout(Duration::from_secs(5), &mut t)
                 .await
                 .is_err()

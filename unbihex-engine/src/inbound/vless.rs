@@ -26,8 +26,9 @@ use tokio_util::sync::CancellationToken;
 use super::ct_eq;
 use super::mux::{self, MuxContext};
 use super::reality::{Handshake, RealityServer};
+use super::users::{Counted, Entry, UserRegistry, UserSpec};
 use crate::address::{Address, TargetAddr, normalize_domain};
-use crate::config::{FLOW_VISION, ServerTlsConfig, VlessInboundConfig, VlessUser};
+use crate::config::{FLOW_VISION, ServerTlsConfig, VlessInboundConfig};
 use crate::dispatcher::Dispatcher;
 use crate::error::{Error, Result};
 use crate::net::PendingOut;
@@ -42,28 +43,6 @@ const CMD_TCP: u8 = 0x01;
 const CMD_UDP: u8 = 0x02;
 const CMD_MUX: u8 = 0x03;
 
-#[derive(Clone)]
-struct User {
-    uuid: [u8; 16],
-    email: String,
-    vision: bool,
-}
-
-impl User {
-    fn parse(tag: &str, u: &VlessUser) -> Result<User> {
-        let id = uuid::Uuid::parse_str(u.id.expose())
-            .map_err(|_| Error::config(format!("inbound {tag}: invalid user id")))?;
-        if !(u.flow.is_empty() || u.flow == FLOW_VISION || u.flow == "xtls-rprx-vision-udp443") {
-            return Err(Error::config(format!("inbound {tag}: flow {:?}", u.flow)));
-        }
-        Ok(User {
-            uuid: *id.as_bytes(),
-            email: u.email.clone(),
-            vision: !u.flow.is_empty(),
-        })
-    }
-}
-
 /// How the connection is secured.
 enum Security {
     Tls(Arc<ServerConfig>),
@@ -73,13 +52,14 @@ enum Security {
 /// A configured VLESS server, ready to serve its listener.
 pub struct VlessServer {
     tag: String,
-    /// Fixed for the life of the inbound: the test server has no user management.
-    users: Vec<User>,
+    /// Shared by every VLESS inbound and changed while connections run (`users.rs`).
+    users: Arc<UserRegistry>,
     security: Security,
 }
 
-/// Loads the certificate and binds the listening socket (fails fast on a busy port).
-pub async fn bind(cfg: &VlessInboundConfig) -> Result<(TcpListener, VlessServer)> {
+/// Loads the certificate and binds the listening socket (fails fast on a busy port). The
+/// users of the config join `users` (keyed by email, or by id without one).
+pub async fn bind(cfg: &VlessInboundConfig, users: Arc<UserRegistry>) -> Result<(TcpListener, VlessServer)> {
     let security = match (&cfg.tls, &cfg.reality) {
         (Some(tls), _) => Security::Tls(server_tls(&cfg.tag, tls)?),
         (None, Some(r)) => Security::Reality(Box::new(
@@ -93,11 +73,11 @@ pub async fn bind(cfg: &VlessInboundConfig) -> Result<(TcpListener, VlessServer)
             )));
         }
     };
-    let users = cfg
-        .users
-        .iter()
-        .map(|u| User::parse(&cfg.tag, u))
-        .collect::<Result<Vec<_>>>()?;
+    for u in &cfg.users {
+        let key = if u.email.is_empty() { u.id.expose().to_owned() } else { u.email.clone() };
+        let spec = UserSpec { key, id: u.id.expose().to_owned(), flow: u.flow.clone(), max_ips: None };
+        users.upsert(spec).map_err(|e| Error::config(format!("vless inbound {}: {e}", cfg.tag)))?;
+    }
     let listener = TcpListener::bind(cfg.listen).await.map_err(|e| {
         Error::config(format!(
             "vless inbound {}: cannot listen on {}: {e}",
@@ -184,25 +164,35 @@ pub async fn serve(
             )
             .await;
             drop(permit);
-            match r {
-                Ok(Ok(Accepted::Tcp(stream, sess))) => d.dispatch_tcp(sess, stream).await,
-                Ok(Ok(Accepted::Udp(flow, sess))) => d.dispatch_udp(sess, flow).await,
+            let (accepted, user) = match r {
                 Ok(Ok(Accepted::Fallback(tcp, prefix))) => {
                     if let Security::Reality(r) = &server.security {
                         r.forward(tcp, prefix).await;
                     }
+                    return;
                 }
-                Ok(Ok(Accepted::Mux(stream, allow_tcp))) => {
-                    let ctx = MuxContext {
-                        dispatcher: d,
-                        source: peer,
-                        inbound_tag: server.tag.clone(),
-                        allow_tcp,
-                    };
-                    mux::serve(stream, ctx).await;
+                Ok(Ok(Accepted::User(a, user))) => (a, user),
+                Ok(Err(e)) => return tracing::debug!("vless {peer}: {e}"),
+                Err(_) => return tracing::debug!("vless {peer}: handshake timed out"),
+            };
+            // Online and the address limit; the guard lives as long as the connection.
+            let Some(_online) = user.enter(peer.ip()) else {
+                return tracing::debug!("vless {peer}: user {}: address limit reached", user.spec.key);
+            };
+            let kicked = user.token();
+            let run = async {
+                match accepted {
+                    UserConn::Tcp(stream, sess) => d.dispatch_tcp(sess, stream).await,
+                    UserConn::Udp(flow, sess) => d.dispatch_udp(sess, flow).await,
+                    UserConn::Mux(stream, allow_tcp) => {
+                        let ctx = MuxContext { dispatcher: d, source: peer, inbound_tag: server.tag.clone(), allow_tcp };
+                        mux::serve(stream, ctx).await;
+                    }
                 }
-                Ok(Err(e)) => tracing::debug!("vless {peer}: {e}"),
-                Err(_) => tracing::debug!("vless {peer}: handshake timed out"),
+            };
+            tokio::select! {
+                _ = kicked.cancelled() => tracing::debug!("vless {peer}: user {} disconnected", user.spec.key),
+                _ = run => {}
             }
         });
     }
@@ -210,12 +200,17 @@ pub async fn serve(
 
 /// What an accepted VLESS connection asks for.
 enum Accepted {
+    /// A known user's connection; its streams count the user's traffic.
+    User(UserConn, Arc<Entry>),
+    /// Not a REALITY client of ours: the connection goes to `dest` with these bytes.
+    Fallback(TcpStream, Vec<u8>),
+}
+
+enum UserConn {
     Tcp(BoxStream, Session),
     Udp(Box<dyn PacketStream>, Session),
     /// The Mux.Cool stream and whether it may carry TCP sessions.
     Mux(BoxStream, bool),
-    /// Not a REALITY client of ours: the connection goes to `dest` with these bytes.
-    Fallback(TcpStream, Vec<u8>),
 }
 
 /// TLS handshake and VLESS request, checked against the user's flow as Xray does.
@@ -232,9 +227,9 @@ async fn accept(
             Handshake::Fallback(tcp, prefix) => return Ok(Accepted::Fallback(tcp, prefix)),
         },
     };
-    let users = &server.users;
-    let req = read_request(&mut tls, users).await?;
-    let user = &users[req.user];
+    let users = server.users.snapshot();
+    let req = read_request(&mut tls, &users).await?;
+    let user = users[req.user].clone();
     if req.vision && !user.vision {
         return Err(Error::protocol(
             "vless: this user may not use flow xtls-rprx-vision",
@@ -255,11 +250,7 @@ async fn accept(
         CMD_TCP | CMD_UDP | CMD_MUX => {}
         c => return Err(Error::Unsupported(format!("vless command {c}"))),
     }
-    let who = if user.email.is_empty() {
-        "user"
-    } else {
-        user.email.as_str()
-    };
+    let who = user.spec.key.as_str();
     // By Pavel Shakhmin (github.com/pshakhmin), PR #25.
     if !req.vision {
         // No XTLS Vision on this connection, so nothing will switch to a raw
@@ -274,26 +265,29 @@ async fn accept(
         inbound_tag: server.tag.clone(),
         sniffed: None,
     };
-    Ok(match req.command {
+    let conn = match req.command {
         CMD_UDP => {
             tracing::debug!("vless {peer}: {who} -> udp {}", req.target);
-            Accepted::Udp(Box::new(VlessUdp::new(stream)), session(Network::Udp))
+            let counted = Counted::new(stream, user.clone());
+            UserConn::Udp(Box::new(VlessUdp::new(counted)), session(Network::Udp))
         }
         cmd => {
+            // Counted outside Vision: the user's payload, not its padding.
             let stream: BoxStream = if req.vision {
-                Box::new(VisionStream::new_server(stream, user.uuid))
+                Box::new(Counted::new(VisionStream::new_server(stream, user.uuid), user.clone()))
             } else {
-                Box::new(stream)
+                Box::new(Counted::new(stream, user.clone()))
             };
             if cmd == CMD_MUX {
                 tracing::debug!("vless {peer}: {who} -> mux");
-                Accepted::Mux(stream, !user.vision)
+                UserConn::Mux(stream, !user.vision)
             } else {
                 tracing::debug!("vless {peer}: {who} -> {}", req.target);
-                Accepted::Tcp(stream, session(Network::Tcp))
+                UserConn::Tcp(stream, session(Network::Tcp))
             }
         }
-    })
+    };
+    Ok(Accepted::User(conn, user))
 }
 
 /// A parsed VLESS request header.
@@ -306,7 +300,7 @@ struct Request {
 }
 
 /// Reads `version | uuid | addons | command | port | atyp | address`, exactly.
-async fn read_request<S: AsyncRead + Unpin>(s: &mut S, users: &[User]) -> Result<Request> {
+async fn read_request<S: AsyncRead + Unpin>(s: &mut S, users: &[Arc<Entry>]) -> Result<Request> {
     let mut head = [0u8; 18];
     s.read_exact(&mut head).await?;
     if head[0] != 0 {
@@ -491,19 +485,15 @@ mod tests {
     use super::*;
     use crate::outbound::vless::encode_request_with_flow;
 
-    fn users() -> Vec<User> {
-        vec![
-            User {
-                uuid: [1; 16],
-                email: "a".into(),
-                vision: false,
-            },
-            User {
-                uuid: [2; 16],
-                email: "b".into(),
-                vision: true,
-            },
-        ]
+    fn users() -> Vec<Arc<Entry>> {
+        let r = UserRegistry::new();
+        let spec = |key: &str, id: &str, flow: &str| UserSpec { key: key.into(), id: id.into(), flow: flow.into(), max_ips: None };
+        r.replace(&[
+            spec("a", "01010101-0101-0101-0101-010101010101", ""),
+            spec("b", "02020202-0202-0202-0202-020202020202", FLOW_VISION),
+        ])
+        .unwrap();
+        r.snapshot().to_vec()
     }
 
     #[tokio::test]

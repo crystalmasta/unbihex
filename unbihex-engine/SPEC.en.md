@@ -1389,9 +1389,9 @@ Running: `cargo test`, `cargo test --features server`, `cargo clippy --all-targe
 
 ## 16. Test server (`server` feature)
 
-> The server exists for tests and measurements: run your own "client ↔ server" pair and watch how traffic passes.
-> It is not a server for users: it has no management API, no live users, no per-user traffic accounting and no panel
-> config formats.
+> The server exists for tests and measurements: run your own "client ↔ server" pair and watch how traffic passes. For
+> the panel (`unbihex-panel`) it has a programmatic interface: live users and VLESS inbounds, per-user traffic, who is
+> online (§16.4). It has no network management API and no config formats of other panels.
 
 The protocol code lives in `unbihex-engine` behind the `server` feature: the VLESS inbound (`inbound/vless.rs`),
 server TLS and REALITY (`inbound/reality.rs`, `inbound/reality_shape.rs`), Mux.Cool / XUDP (`inbound/mux.rs`). The
@@ -1407,7 +1407,8 @@ without the `server` feature and contain none of this code.
 ```
 
 - Exactly one of `tls` and `reality` is set. VLESS without encryption is not supported on the server.
-- `users` is not empty; `id` is a UUID, without duplicates; `flow` is `""`, `xtls-rprx-vision` or
+- `users` may be empty (then the server refuses everyone until the panel adds users); `id` is a UUID, without
+  duplicates; `flow` is `""`, `xtls-rprx-vision` or
   `xtls-rprx-vision-udp443`, anything else is an `Unsupported` error. `email` is the user's name in logs.
 - `tls`: the certificate chain and key in PEM, `alpn` (`h2`, `http/1.1` by default, as in Xray). The server supports
   the X25519MLKEM768 key exchange.
@@ -1434,7 +1435,7 @@ without the `server` feature and contain none of this code.
   the stable ClientHello fields (SNI, ciphers, groups, ALPN, key share groups; GREASE ignored) and used only when a probe
   fails; otherwise (or if `dest` does not answer within 3 s) the records keep rustls's sizes. `dest`'s addresses are
   cached for 5 minutes. Clock differences and replays are logged at info.
-- Users come from the config only. Vision follows Xray's rules: a user whose `flow` is Vision must use it for TCP;
+- Users of the config are the initial ones; others come and go through `Instance::users()` (§16.4). Vision follows Xray's rules: a user whose `flow` is Vision must use it for TCP;
   Vision does not wrap the UDP command, and a Mux.Cool stream of a Vision user may carry UDP only.
 - UDP: the VLESS UDP command and Mux.Cool / XUDP. The VLESS response header goes out with the first downlink data.
 - Accepted connections go to the same `Dispatcher` (§7): routing, DNS and outbounds are shared with the client. The
@@ -1458,4 +1459,30 @@ The config is the engine's JSON (§5) with a `vless` inbound.
 All on `127.0.0.1`, our client against our server (`test_server/tests/`):
 - TLS and Vision, UDP, XUDP, Mux with several sessions, refusing unknown users;
 - REALITY with Vision and the Chrome fingerprint, a fragmented ClientHello, one `dest` probe per ClientHello shape;
-- what strangers see: the real site over TLS and HTTP.
+- what strangers see: the real site over TLS and HTTP;
+- live users (connecting after being added, an open connection cut on removal), per-user traffic exactly by payload
+  (with and without Vision), live inbounds next to a running one.
+
+### 16.4 Live users and inbounds (for the panel)
+
+The programmatic interface of `Instance` with the `server` feature (`inbound/users.rs`); `unbihex-panel` uses it.
+
+- **User table** `Instance::users() -> Arc<UserRegistry>`, one for every VLESS inbound. A user is
+  `UserSpec { key, id, flow, max_ips }`: `key` names it in reports (the panel's user id), `id` is the VLESS UUID, `flow`
+  as in §16.1, `max_ips` is how many distinct source addresses may be connected at once.
+  - `replace(&[UserSpec])` sets the whole table; `upsert(spec)` adds or replaces by `key`; `remove(key)`; `kick(key)`
+    cuts the open connections (the user may reconnect); `specs()` returns the table.
+  - An error (a bad UUID or `flow`, a `key` or `id` given twice) changes nothing.
+  - A user whose entry did not change keeps its connections and counters. A changed or removed one loses every open
+    connection at once (Mux and UDP included).
+  - Every handshake reads the table without locks (an `ArcSwap` snapshot); the UUID is still compared with every
+    entry without stopping early.
+- **Traffic** `take_traffic() -> TrafficBatch { seq, items }`: increments since the previous batch per `key` (`up` from
+  the client, `down` to it), the batch number grows by one. VLESS payload is counted: after the request header, outside
+  Vision (its padding does not count), UDP and Mux included. Bytes of a removed user that passed before its
+  connections were cut go into the next batch.
+- **Online** `online() -> Vec<UserOnline { key, connections, ips }>`: users with open connections and their addresses.
+  A connection from a new address beyond `max_ips` is closed right after the handshake.
+- **Inbounds** `add_inbound(VlessInboundConfig)` starts a VLESS inbound without touching the others (its config users
+  join the shared table; a tag in use is an error); `remove_inbound(tag)` closes the listener and its connections;
+  `inbound_tags()`. Inbounds of the config at start are tracked the same way.

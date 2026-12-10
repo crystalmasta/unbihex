@@ -13,6 +13,8 @@ use unbihex_engine::outbound::vless::{CMD_MUX, VlessOutbound, VlessStream, encod
 use unbihex_engine::outbound::xudp::mux_target;
 use unbihex_engine::outbound::{Outbound, ServerEndpoint};
 use unbihex_engine::session::{Network, Session};
+use unbihex_engine::config::VlessInboundConfig;
+use unbihex_engine::inbound::users::{UserSpec, UserTraffic};
 use unbihex_engine::{Config, Instance};
 
 const PLAIN_USER: &str = "6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6";
@@ -22,6 +24,8 @@ struct Server {
     instance: Instance,
     port: u16,
     cert: rustls::pki_types::CertificateDer<'static>,
+    /// Certificate and key files, for inbounds added later.
+    files: (std::path::PathBuf, std::path::PathBuf),
 }
 
 /// An engine with a VLESS inbound (one plain and one Vision user) and a direct outbound.
@@ -48,14 +52,21 @@ async fn server() -> Server {
         Config::from_json(&json.to_string()).unwrap()
     })
     .await;
+    let (cert_file, key_file) = (dir.join("cert.pem"), dir.join("key.pem"));
     Server {
         instance,
         port,
         cert: ck.cert.der().clone(),
+        files: (cert_file, key_file),
     }
 }
 
 fn client(s: &Server, user: &str, vision: bool) -> VlessOutbound {
+    client_on(s, s.port, user, vision)
+}
+
+/// A client of the inbound on `port` (the same certificate).
+fn client_on(s: &Server, port: u16, user: &str, vision: bool) -> VlessOutbound {
     let tls_cfg = TlsConfig {
         enabled: true,
         sni: Some("vless.test".into()),
@@ -66,13 +77,13 @@ fn client(s: &Server, user: &str, vision: bool) -> VlessOutbound {
         fingerprint: None,
     };
     let tls = TlsClient::with_extra_roots(&tls_cfg, "vless.test", vec![s.cert.clone()]).unwrap();
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], s.port));
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     VlessOutbound::from_parts(
         "proxy",
         *uuid::Uuid::parse_str(user).unwrap().as_bytes(),
         ServerEndpoint {
             host: "vless.test".into(),
-            port: s.port,
+            port,
             addrs: vec![addr],
             via: None,
         },
@@ -335,5 +346,96 @@ async fn mux_of_a_vision_user_carries_udp_only() {
         matches!(r, Ok(Ok(0)) | Ok(Err(_))),
         "the stream stayed open: {r:?}"
     );
+    s.instance.shutdown().await;
+}
+
+// ---------------------------------------------------------------- live users and inbounds (SPEC §16.4)
+
+const LIVE_USER: &str = "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9";
+
+fn live_spec(key: &str, id: &str) -> UserSpec {
+    UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn users_join_and_leave_while_the_server_runs() {
+    let s = server().await;
+    let echo = tcp_echo().await;
+    let ob = client(&s, LIVE_USER, false);
+    refused(&ob, echo).await;
+
+    let users = s.instance.users();
+    users.upsert(live_spec("42", LIVE_USER)).unwrap();
+    echo_through(&ob, echo, 1000).await;
+
+    // A connection that is open when the user goes ends at once.
+    let mut open = ob.connect_tcp(&session(echo)).await.unwrap();
+    open.write_all(b"ping").await.unwrap();
+    open.flush().await.unwrap();
+    let mut buf = [0u8; 4];
+    open.read_exact(&mut buf).await.unwrap();
+    let online = users.online();
+    let me = online.iter().find(|o| o.key == "42").expect("online while connected");
+    assert!(me.connections >= 1);
+    assert_eq!(me.ips, vec![std::net::IpAddr::from([127, 0, 0, 1])]);
+
+    assert!(users.remove("42"));
+    let r = tokio::time::timeout(Duration::from_secs(5), open.read(&mut buf)).await.expect("still open after removal");
+    assert!(matches!(r, Ok(0) | Err(_)), "got {r:?}");
+    refused(&ob, echo).await;
+    s.instance.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn traffic_is_counted_per_user() {
+    let s = server().await;
+    let echo = tcp_echo().await;
+    let users = s.instance.users();
+    users.take_traffic();
+    echo_through(&client(&s, PLAIN_USER, false), echo, 5000).await;
+    echo_through(&client(&s, VISION_USER, true), echo, 3000).await;
+
+    let mut sums = std::collections::HashMap::<String, (u64, u64)>::new();
+    let mut last_seq = 1;
+    for _ in 0..50 {
+        let b = users.take_traffic();
+        assert!(b.seq > last_seq, "batches are numbered");
+        last_seq = b.seq;
+        for UserTraffic { key, up, down } in b.items {
+            let e = sums.entry(key).or_default();
+            e.0 += up;
+            e.1 += down;
+        }
+        if sums.get("plain@test") == Some(&(5000, 5000)) && sums.get("vision@test") == Some(&(3000, 3000)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(sums.get("plain@test"), Some(&(5000, 5000)), "payload only, both ways");
+    assert_eq!(sums.get("vision@test"), Some(&(3000, 3000)), "Vision padding is not the user's traffic");
+    s.instance.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inbounds_come_and_go_while_others_run() {
+    let s = server().await;
+    let echo = tcp_echo().await;
+    let port = free_port();
+    let cfg: VlessInboundConfig = serde_json::from_value(serde_json::json!({
+        "tag": "second", "listen": format!("127.0.0.1:{port}"),
+        "tls": {"certificate_file": s.files.0, "key_file": s.files.1}
+    }))
+    .unwrap();
+    s.instance.add_inbound(cfg.clone()).await.unwrap();
+    assert_eq!(s.instance.inbound_tags(), vec!["second".to_string(), "vless-in".to_string()]);
+    let second = client_on(&s, port, PLAIN_USER, false);
+    echo_through(&second, echo, 100).await;
+    assert!(s.instance.add_inbound(cfg).await.is_err(), "tag in use");
+
+    assert!(s.instance.remove_inbound("second"));
+    assert!(!s.instance.remove_inbound("second"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(second.connect_tcp(&session(echo)).await.is_err(), "nobody listens any more");
+    echo_through(&client(&s, PLAIN_USER, false), echo, 100).await;
     s.instance.shutdown().await;
 }

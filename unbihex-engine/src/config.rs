@@ -110,7 +110,8 @@ pub struct VlessInboundConfig {
     pub tag: String,
     /// Address to listen on.
     pub listen: SocketAddr,
-    /// Who may connect.
+    /// Who may connect from the start; more come and go through `Instance::users`.
+    #[serde(default)]
     pub users: Vec<VlessUser>,
     /// TLS with a certificate. Exactly one of `tls` and `reality` is set: a VLESS
     /// server without either is not supported.
@@ -123,10 +124,9 @@ pub struct VlessInboundConfig {
 
 #[cfg(feature = "server")]
 impl VlessInboundConfig {
-    fn validate(&self) -> Result<()> {
-        if self.users.is_empty() {
-            return Err(Error::config(format!("inbound {}: no users", self.tag)));
-        }
+    /// No users is fine: a panel adds them while the server runs (SPEC §16.4), and until
+    /// then the inbound refuses everyone.
+    pub(crate) fn validate(&self) -> Result<()> {
         let mut ids = HashSet::new();
         for u in &self.users {
             let id = uuid::Uuid::parse_str(u.id.expose())
