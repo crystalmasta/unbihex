@@ -176,12 +176,13 @@ impl UserRegistry {
     /// [`UserRegistry::replace`] with the writer lock held.
     fn replace_locked(&self, specs: &[UserSpec]) -> Result<()> {
         let old = self.table.load_full();
+        let by_key: HashMap<&str, &Arc<Entry>> = old.iter().map(|e| (e.spec.key.as_str(), e)).collect();
         let mut next = Vec::with_capacity(specs.len());
         let (mut keys, mut ids) = (HashMap::new(), HashMap::new());
         for spec in specs {
-            let entry = match old.iter().find(|e| e.spec == *spec) {
-                Some(e) => e.clone(),
-                None => Arc::new(Entry::new(spec.clone())?),
+            let entry = match by_key.get(spec.key.as_str()) {
+                Some(e) if e.spec == *spec => (*e).clone(),
+                _ => Arc::new(Entry::new(spec.clone())?),
             };
             if keys.insert(spec.key.clone(), ()).is_some() {
                 return Err(Error::config(format!("user {}: given twice", spec.key)));
@@ -191,9 +192,10 @@ impl UserRegistry {
             }
             next.push(entry);
         }
+        let kept: std::collections::HashSet<*const Entry> = next.iter().map(Arc::as_ptr).collect();
         let mut retired = self.retired.lock();
         for e in old.iter() {
-            if !next.iter().any(|n| Arc::ptr_eq(n, e)) {
+            if !kept.contains(&Arc::as_ptr(e)) {
                 e.kick();
                 retired.push(e.clone());
             }
@@ -365,6 +367,17 @@ mod tests {
         assert!(r.replace(&[spec("3", "not-a-uuid")]).is_err());
         assert!(r.upsert(UserSpec { flow: "xtls-rprx-direct".into(), ..spec("4", B) }).is_err());
         assert_eq!(r.specs(), vec![spec("1", A)]);
+    }
+
+    #[test]
+    fn big_tables_change_quickly() {
+        let r = UserRegistry::new();
+        let specs: Vec<UserSpec> = (0..20_000u32).map(|i| spec(&i.to_string(), &uuid::Uuid::from_u128(u128::from(i) + 1).to_string())).collect();
+        let t = std::time::Instant::now();
+        r.replace(&specs).unwrap();
+        r.replace(&specs).unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+        assert_eq!(r.specs().len(), 20_000);
     }
 
     #[test]
