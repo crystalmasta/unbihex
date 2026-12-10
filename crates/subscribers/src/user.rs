@@ -464,6 +464,30 @@ impl User {
         true
     }
 
+    /// The core sees the user connected now.
+    pub fn mark_online(&mut self, now: UnixTime) {
+        self.s.online_at = Some(now);
+    }
+
+    /// Time-based changes at `now`: an `OnHold` user whose `on_hold_until` passed starts; an
+    /// active user whose time is over becomes `Expired`. True when the status changed.
+    pub fn check_time(&mut self, now: UnixTime) -> bool {
+        let before = self.s.status;
+        if self.s.status == UserStatus::OnHold {
+            if self.s.on_hold_until.is_some_and(|t| t <= now) {
+                self.start_on_hold(now);
+            }
+        } else {
+            self.refresh_status(now);
+        }
+        before != self.s.status
+    }
+
+    /// Whether the core lets this user in: active or waiting for its first connection.
+    pub fn may_connect(&self) -> bool {
+        matches!(self.s.status, UserStatus::Active | UserStatus::OnHold)
+    }
+
     /// Counts traffic the core reports.
     pub fn record_usage(&mut self, bytes: Bytes, now: UnixTime) {
         self.s.used = self.s.used.saturating_add(bytes);
@@ -755,6 +779,24 @@ mod tests {
         q.queue_plan(5, PlanId(7), false, NOW);
         q.unqueue_plan(5, NOW).unwrap();
         assert!(q.s.queue.is_empty());
+    }
+
+    #[test]
+    fn time_runs_out_and_on_hold_starts_by_itself() {
+        let mut u = user();
+        assert!(!u.check_time(NOW));
+        assert!(u.check_time(NOW.plus_days(10)));
+        assert_eq!(u.status(), UserStatus::Expired);
+        assert!(!u.may_connect());
+
+        let mut h = with(user(), |s| {
+            s.status = UserStatus::OnHold;
+            (s.on_hold_duration, s.on_hold_until, s.expire_at) = (Some(5 * DAY), Some(NOW.plus_days(2)), None);
+        });
+        assert!(h.may_connect(), "on_hold users may connect to start");
+        assert!(!h.check_time(NOW.plus_days(1)));
+        assert!(h.check_time(NOW.plus_days(2)));
+        assert_eq!((h.status(), h.s.expire_at), (UserStatus::Active, Some(NOW.plus_days(7))));
     }
 
     #[test]

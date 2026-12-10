@@ -313,4 +313,28 @@ impl UserRepo for SqliteUsers {
             traffic: Bytes::new(sum).context("sum of data limits")?,
         })
     }
+
+    async fn connectable(&self) -> Result<Vec<User>> {
+        let rows = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM users WHERE status IN ('active', 'on_hold') ORDER BY id"))
+            .fetch_all(&self.0)
+            .await?;
+        let mut users = Vec::with_capacity(rows.len());
+        for r in rows {
+            users.push(self.load(r).await?);
+        }
+        Ok(users)
+    }
+
+    async fn due(&self, now: UnixTime) -> Result<Vec<UserId>> {
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM users WHERE (status = 'active' AND expire_at <= ?1) \
+             OR (status = 'on_hold' AND on_hold_until <= ?1) \
+             OR (status IN ('limited', 'expired') AND EXISTS (SELECT 1 FROM user_plans q WHERE q.user_id = users.id)) \
+             ORDER BY id",
+        )
+        .bind(now.secs())
+        .fetch_all(&self.0)
+        .await?;
+        Ok(ids.into_iter().map(UserId).collect())
+    }
 }

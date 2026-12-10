@@ -31,6 +31,14 @@ id_type!(
     /// A plan (tariff).
     PlanId
 );
+id_type!(
+    /// An inbound of the core.
+    InboundId
+);
+id_type!(
+    /// A host clients use to reach an inbound.
+    HostId
+);
 
 /// Seconds since the Unix epoch, UTC. The server's time zone never matters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

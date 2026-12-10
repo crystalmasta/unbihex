@@ -1142,9 +1142,11 @@ dependencies = [
  "panel-catalog",
  "panel-iam",
  "panel-kernel",
+ "panel-network",
  "panel-subscribers",
  "parking_lot",
  "serde_json",
+ "tokio",
  "tracing",
 ]
 
@@ -1180,6 +1182,7 @@ dependencies = [
  "panel-catalog",
  "panel-iam",
  "panel-kernel",
+ "panel-network",
  "panel-subscribers",
  "rand",
  "serde",
@@ -1193,6 +1196,15 @@ dependencies = [
 name = "panel-kernel"
 version = "0.1.0"
 dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "panel-network"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "panel-kernel",
  "thiserror",
 ]
 

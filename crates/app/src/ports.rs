@@ -6,7 +6,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use panel_catalog::{AllowedPlans, Plan};
 use panel_iam::{Admin, PasswordHash, PlainPassword, Role, Session};
-use panel_kernel::{AdminId, PlanId, UnixTime, UserId};
+use panel_kernel::{AdminId, HostId, InboundId, PlanId, UnixTime, UserId};
+use panel_network::{Host, Inbound, InboundSpec};
 use panel_subscribers::{QuotaUsage, User, UserStatus};
 use serde_json::Value;
 
@@ -91,6 +92,11 @@ pub trait UserRepo: Send + Sync {
     async fn list(&self, q: &UserQuery, offset: i64, limit: i64) -> Result<(Vec<User>, i64)>;
     /// What the users of `owner` take from its quota, user `except` left out.
     async fn quota_usage(&self, owner: AdminId, except: Option<UserId>) -> Result<QuotaUsage>;
+    /// Users the core lets in (`active` and `on_hold`), with their credentials.
+    async fn connectable(&self) -> Result<Vec<User>>;
+    /// Users a time check may change at `now`: active ones whose time is over, on_hold ones
+    /// whose `on_hold_until` passed, and limited or expired ones with a queued plan.
+    async fn due(&self, now: UnixTime) -> Result<Vec<UserId>>;
 }
 
 /// A line of the audit log as it is read back.
@@ -134,4 +140,97 @@ pub trait TokenService: Send + Sync {
     fn issue(&self, claims: &AccessClaims, now: UnixTime, ttl_secs: i64) -> Result<String>;
     /// `None` for a bad signature, a wrong shape or an expired token.
     fn verify(&self, token: &str, now: UnixTime) -> Option<AccessClaims>;
+}
+
+#[async_trait]
+pub trait InboundRepo: Send + Sync {
+    async fn next_id(&self) -> Result<InboundId>;
+    async fn get(&self, id: InboundId) -> Result<Option<Inbound>>;
+    async fn by_tag(&self, tag: &str) -> Result<Option<Inbound>>;
+    /// Ordered by id.
+    async fn list(&self) -> Result<Vec<Inbound>>;
+    async fn save(&self, inbound: &Inbound, events: &[Envelope]) -> Result<()>;
+    /// Its hosts go with it.
+    async fn delete(&self, id: InboundId, events: &[Envelope]) -> Result<()>;
+}
+
+#[async_trait]
+pub trait HostRepo: Send + Sync {
+    async fn next_id(&self) -> Result<HostId>;
+    async fn get(&self, id: HostId) -> Result<Option<Host>>;
+    /// Ordered by id; `Some(inbound)` keeps that inbound's hosts.
+    async fn list(&self, inbound: Option<InboundId>) -> Result<Vec<Host>>;
+    async fn save(&self, host: &Host, events: &[Envelope]) -> Result<()>;
+    async fn delete(&self, id: HostId, events: &[Envelope]) -> Result<()>;
+}
+
+/// A user as the core needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreUser {
+    /// The panel's user id.
+    pub key: String,
+    /// VLESS UUID.
+    pub uuid: String,
+    pub flow: String,
+    pub max_ips: Option<u32>,
+}
+
+/// Traffic since the previous batch: `(key, up, down)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoreTraffic {
+    pub seq: u64,
+    pub items: Vec<(String, u64, u64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreOnline {
+    pub key: String,
+    pub connections: u32,
+    pub ips: Vec<String>,
+}
+
+/// A core the panel drives to the desired state: the in-process one (`LocalCore`) or, from
+/// stage 7, a node.
+#[async_trait]
+pub trait Core: Send + Sync {
+    /// Runs exactly these inbounds; others stop, changed ones restart.
+    async fn set_inbounds(&self, inbounds: &[InboundSpec]) -> Result<()>;
+    /// Exactly these users; unchanged ones keep their connections.
+    async fn set_users(&self, users: &[CoreUser]) -> Result<()>;
+    async fn upsert_user(&self, user: &CoreUser) -> Result<()>;
+    /// Cuts the user's connections; an unknown key is fine.
+    async fn remove_user(&self, key: &str) -> Result<()>;
+    async fn take_traffic(&self) -> Result<CoreTraffic>;
+    async fn online(&self) -> Result<Vec<CoreOnline>>;
+}
+
+/// An outbox row as a consumer sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboxItem {
+    pub id: i64,
+    pub kind: String,
+    pub user: Option<UserId>,
+}
+
+/// The outbox read by consumers, each with its own cursor.
+#[async_trait]
+pub trait Outbox: Send + Sync {
+    /// Rows after the consumer's cursor, oldest first.
+    async fn pending(&self, consumer: &str, limit: i64) -> Result<Vec<OutboxItem>>;
+    /// Moves the consumer's cursor to `up_to`.
+    async fn ack(&self, consumer: &str, up_to: i64) -> Result<()>;
+}
+
+/// X25519 keys of REALITY, base64url.
+pub trait RealityKeys: Send + Sync {
+    /// `(private, public)`.
+    fn generate(&self) -> (String, String);
+    /// The public key of a private one; `None` for a key that is not 32 bytes of base64.
+    fn public_of(&self, private: &str) -> Option<String>;
+}
+
+/// Where owner alarms go (Telegram, the log).
+#[async_trait]
+pub trait AlertSink: Send + Sync {
+    async fn send(&self, text: &str) -> Result<()>;
 }

@@ -4,6 +4,9 @@
 
 mod admins;
 mod audit;
+mod hosts;
+mod inbounds;
+mod outbox;
 mod plans;
 mod sessions;
 mod users;
@@ -23,6 +26,9 @@ use sqlx::{SqliteConnection, SqlitePool};
 
 pub use admins::SqliteAdmins;
 pub use audit::SqliteAudit;
+pub use hosts::SqliteHosts;
+pub use inbounds::SqliteInbounds;
+pub use outbox::SqliteOutbox;
 pub use plans::SqlitePlans;
 pub use sessions::SqliteSessions;
 pub use users::SqliteUsers;
@@ -51,6 +57,9 @@ pub struct Repos {
     pub plans: Arc<SqlitePlans>,
     pub users: Arc<SqliteUsers>,
     pub audit: Arc<SqliteAudit>,
+    pub inbounds: Arc<SqliteInbounds>,
+    pub hosts: Arc<SqliteHosts>,
+    pub outbox: Arc<SqliteOutbox>,
 }
 
 impl Repos {
@@ -61,6 +70,9 @@ impl Repos {
             plans: Arc::new(SqlitePlans(pool.clone())),
             users: Arc::new(SqliteUsers(pool.clone())),
             audit: Arc::new(SqliteAudit(pool.clone())),
+            inbounds: Arc::new(SqliteInbounds(pool.clone())),
+            hosts: Arc::new(SqliteHosts(pool.clone())),
+            outbox: Arc::new(SqliteOutbox(pool.clone())),
         }
     }
 }
@@ -92,10 +104,11 @@ pub(crate) async fn write_events(tx: &mut SqliteConnection, events: &[Envelope])
                 .execute(&mut *tx)
                 .await?;
         }
-        sqlx::query("INSERT INTO outbox (at, kind, payload) VALUES (?, ?, ?)")
+        sqlx::query("INSERT INTO outbox (at, kind, payload, user_id) VALUES (?, ?, ?, ?)")
             .bind(e.at.secs())
             .bind(e.kind())
             .bind(e.payload().to_string())
+            .bind(e.user().map(|u| u.0))
             .execute(&mut *tx)
             .await?;
     }

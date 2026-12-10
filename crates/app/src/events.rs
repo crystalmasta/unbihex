@@ -3,7 +3,8 @@
 
 use panel_catalog::CatalogEvent;
 use panel_iam::IamEvent;
-use panel_kernel::{AdminId, UnixTime};
+use panel_kernel::{AdminId, UnixTime, UserId};
+use panel_network::NetworkEvent;
 use panel_subscribers::UserEvent;
 use serde_json::{Value, json};
 
@@ -12,6 +13,7 @@ pub enum DomainEvent {
     Iam(IamEvent),
     Catalog(CatalogEvent),
     Subscribers(UserEvent),
+    Network(NetworkEvent),
 }
 
 /// An event with its circumstances; repositories store envelopes (audit log and outbox) in the
@@ -64,6 +66,35 @@ impl Envelope {
                 UserEvent::NextPlanStarted { .. } => "user.next_plan_started",
                 UserEvent::StatusChanged { .. } => "user.status_changed",
             },
+            DomainEvent::Network(e) => match e {
+                NetworkEvent::InboundCreated { .. } => "network.inbound_created",
+                NetworkEvent::InboundUpdated { .. } => "network.inbound_updated",
+                NetworkEvent::InboundDeleted { .. } => "network.inbound_deleted",
+                NetworkEvent::HostCreated { .. } => "network.host_created",
+                NetworkEvent::HostUpdated { .. } => "network.host_updated",
+                NetworkEvent::HostDeleted { .. } => "network.host_deleted",
+            },
+        }
+    }
+
+    /// The user an event is about, for consumers of the outbox (the core sync).
+    pub fn user(&self) -> Option<UserId> {
+        match &self.event {
+            DomainEvent::Subscribers(e) => Some(match e {
+                UserEvent::Created { user, .. }
+                | UserEvent::Updated { user, .. }
+                | UserEvent::Deleted { user, .. }
+                | UserEvent::TrafficReset { user }
+                | UserEvent::CredentialsRevoked { user }
+                | UserEvent::Extended { user, .. }
+                | UserEvent::TrafficAdded { user, .. }
+                | UserEvent::PlanApplied { user, .. }
+                | UserEvent::PlanQueued { user, .. }
+                | UserEvent::PlanUnqueued { user, .. }
+                | UserEvent::NextPlanStarted { user, .. }
+                | UserEvent::StatusChanged { user, .. } => *user,
+            }),
+            _ => None,
         }
     }
 
@@ -128,6 +159,14 @@ pub fn audit_record(e: &DomainEvent) -> Option<AuditRecord> {
             UserEvent::PlanUnqueued { user, queued } => rec("user.plan_unqueue", format!("user:{user}"), Some(json!({ "queued_id": queued }))),
             UserEvent::NextPlanStarted { user, plan } => rec("user.plan_next", format!("user:{user}"), Some(json!({ "plan_id": plan.0 }))),
             UserEvent::StatusChanged { .. } => None,
+        },
+        DomainEvent::Network(e) => match e {
+            NetworkEvent::InboundCreated { inbound, tag } => rec("inbound.create", format!("inbound:{inbound}"), Some(json!({ "tag": tag }))),
+            NetworkEvent::InboundUpdated { inbound, tag } => rec("inbound.update", format!("inbound:{inbound}"), Some(json!({ "tag": tag }))),
+            NetworkEvent::InboundDeleted { inbound, tag } => rec("inbound.delete", format!("inbound:{inbound}"), Some(json!({ "tag": tag }))),
+            NetworkEvent::HostCreated { host, inbound } => rec("host.create", format!("host:{host}"), Some(json!({ "inbound_id": inbound.0 }))),
+            NetworkEvent::HostUpdated { host } => rec("host.update", format!("host:{host}"), None),
+            NetworkEvent::HostDeleted { host } => rec("host.delete", format!("host:{host}"), None),
         },
     }
 }

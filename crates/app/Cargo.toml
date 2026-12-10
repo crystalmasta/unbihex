@@ -13,7 +13,11 @@ async-trait = "0.1"
 panel-catalog = { path = "../catalog" }
 panel-iam = { path = "../iam" }
 panel-kernel = { path = "../kernel" }
+panel-network = { path = "../network" }
 panel-subscribers = { path = "../subscribers" }
 parking_lot = "0.12"
 serde_json = "1"
 tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

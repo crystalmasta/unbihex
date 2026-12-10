@@ -2,11 +2,14 @@
 //! between contexts (plan terms from the catalog into a user, reseller quotas from iam into
 //! subscribers), wraps domain events into envelopes and hands everything to the ports.
 
+pub mod alerts;
 pub mod catalog;
+pub mod core;
 pub mod error;
 pub mod events;
 pub mod iam;
 pub mod limiter;
+pub mod network;
 pub mod ports;
 pub mod subscribers;
 
@@ -19,8 +22,9 @@ use panel_subscribers::{ResellerQuota, Viewer};
 pub use error::{AppError, AppResult, ErrorKind};
 pub use events::{DomainEvent, Envelope};
 
+use crate::alerts::Alerts;
 use crate::limiter::LoginLimiter;
-use crate::ports::{AdminRepo, AuditLog, PasswordHasher, PlanRepo, SessionRepo, TokenService, UserRepo};
+use crate::ports::{AdminRepo, AuditLog, Core, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UserRepo};
 
 /// Lifetimes of tokens and other knobs.
 #[derive(Clone, Debug)]
@@ -31,11 +35,13 @@ pub struct Settings {
     pub refresh_days: i64,
     /// Issuer shown by authenticator apps.
     pub totp_issuer: String,
+    /// VLESS flow every user gets in the core (`xtls-rprx-vision` or empty).
+    pub vless_flow: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { access_minutes: 15, refresh_days: 30, totp_issuer: "Unbihex Panel".into() }
+        Settings { access_minutes: 15, refresh_days: 30, totp_issuer: "Unbihex Panel".into(), vless_flow: "xtls-rprx-vision".into() }
     }
 }
 
@@ -46,6 +52,12 @@ pub struct App {
     pub plans: Arc<dyn PlanRepo>,
     pub users: Arc<dyn UserRepo>,
     pub audit: Arc<dyn AuditLog>,
+    pub inbounds: Arc<dyn InboundRepo>,
+    pub hosts: Arc<dyn HostRepo>,
+    pub outbox: Arc<dyn Outbox>,
+    pub core: Arc<dyn Core>,
+    pub keys: Arc<dyn RealityKeys>,
+    pub alerts: Alerts,
     pub hasher: Arc<dyn PasswordHasher>,
     pub tokens: Arc<dyn TokenService>,
     pub clock: Arc<dyn Clock>,
