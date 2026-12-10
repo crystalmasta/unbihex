@@ -97,6 +97,7 @@ pub fn user_view(u: &User) -> UserView {
         device_limit: s.device_limit,
         ip_limit: s.ip_limit,
         note: s.note.clone(),
+        telegram_id: s.telegram_id,
         used_traffic: s.used.get(),
         lifetime_traffic: s.lifetime.get(),
         traffic_reset_at: s.traffic_reset_at.secs(),
@@ -208,6 +209,7 @@ pub fn user_input(b: UserCreateBody) -> NewUserInput {
         device_limit: b.device_limit,
         ip_limit: b.ip_limit,
         note: b.note,
+        telegram_id: b.telegram_id,
         disabled: b.disabled,
     }
 }
@@ -222,6 +224,7 @@ pub fn user_patch(b: UserPatchBody) -> UserPatchInput {
         device_limit: b.device_limit,
         ip_limit: b.ip_limit,
         note: b.note,
+        telegram_id: b.telegram_id,
         disabled: b.disabled,
     }
 }

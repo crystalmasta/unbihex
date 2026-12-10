@@ -211,6 +211,7 @@ pub struct UserView {
     pub device_limit: Option<i64>,
     pub ip_limit: Option<i64>,
     pub note: Option<String>,
+    pub telegram_id: Option<i64>,
     pub used_traffic: i64,
     pub lifetime_traffic: i64,
     pub traffic_reset_at: i64,
@@ -384,6 +385,8 @@ pub struct UserCreateBody {
     #[serde(default)]
     pub note: Option<String>,
     #[serde(default)]
+    pub telegram_id: Option<i64>,
+    #[serde(default)]
     pub disabled: bool,
 }
 
@@ -405,6 +408,8 @@ pub struct UserPatchBody {
     pub ip_limit: Option<Option<i64>>,
     #[serde(default, deserialize_with = "double_option")]
     pub note: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub telegram_id: Option<Option<i64>>,
 }
 
 #[derive(Debug, Deserialize)]

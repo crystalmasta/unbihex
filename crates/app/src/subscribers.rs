@@ -27,6 +27,8 @@ pub struct NewUserInput {
     pub device_limit: Option<i64>,
     pub ip_limit: Option<i64>,
     pub note: Option<String>,
+    /// Telegram account that may log into the portal.
+    pub telegram_id: Option<i64>,
     pub disabled: bool,
 }
 
@@ -40,6 +42,7 @@ pub struct UserPatchInput {
     pub device_limit: Option<Option<i64>>,
     pub ip_limit: Option<Option<i64>>,
     pub note: Option<Option<String>>,
+    pub telegram_id: Option<Option<i64>>,
     /// `true` disables; `false` enables a disabled user.
     pub disabled: Option<bool>,
 }
@@ -141,6 +144,7 @@ impl App {
             device_limit: input.device_limit,
             ip_limit: input.ip_limit,
             note: input.note.clone(),
+            telegram_id: input.telegram_id,
             disabled: input.disabled,
         };
         let credentials = generate_credentials(self.random.as_ref(), now);
@@ -171,6 +175,7 @@ impl App {
             device_limit: input.device_limit,
             ip_limit: input.ip_limit,
             note: input.note.clone(),
+            telegram_id: input.telegram_id,
             disabled: input.disabled,
         };
         user.change(&changes, now)?;

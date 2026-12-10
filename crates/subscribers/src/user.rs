@@ -120,6 +120,8 @@ pub struct UserState {
     pub device_limit: Option<i64>,
     pub ip_limit: Option<i64>,
     pub note: Option<String>,
+    /// Telegram account that may log into the portal.
+    pub telegram_id: Option<i64>,
     /// Since the last reset.
     pub used: Bytes,
     pub lifetime: Bytes,
@@ -147,6 +149,7 @@ pub struct NewUser {
     pub device_limit: Option<i64>,
     pub ip_limit: Option<i64>,
     pub note: Option<String>,
+    pub telegram_id: Option<i64>,
     pub disabled: bool,
 }
 
@@ -160,6 +163,8 @@ pub struct UserChanges {
     pub device_limit: Option<Option<i64>>,
     pub ip_limit: Option<Option<i64>>,
     pub note: Option<Option<String>>,
+    /// Telegram account that may log into the portal.
+    pub telegram_id: Option<Option<i64>>,
     /// `true` disables; `false` enables a disabled user (its status then follows the limits).
     pub disabled: Option<bool>,
 }
@@ -245,6 +250,7 @@ impl User {
                 device_limit: n.device_limit,
                 ip_limit: n.ip_limit,
                 note: n.note,
+                telegram_id: n.telegram_id,
                 used: Bytes::ZERO,
                 lifetime: Bytes::ZERO,
                 traffic_reset_at: now,
@@ -384,6 +390,10 @@ impl User {
         if let Some(v) = c.ip_limit {
             self.s.ip_limit = v;
             fields.push("ip_limit");
+        }
+        if let Some(v) = c.telegram_id {
+            self.s.telegram_id = v;
+            fields.push("telegram_id");
         }
         if let Some(v) = &c.note {
             self.s.note = v.clone();
@@ -566,6 +576,7 @@ mod tests {
             device_limit: None,
             ip_limit: None,
             note: None,
+            telegram_id: None,
             disabled: false,
         }
     }

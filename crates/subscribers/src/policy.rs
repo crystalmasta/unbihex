@@ -95,6 +95,7 @@ mod tests {
             device_limit: None,
             ip_limit: None,
             note: None,
+            telegram_id: None,
             disabled: false,
         };
         let u = User::create(n, None, Vec::new(), UnixTime(0)).unwrap();

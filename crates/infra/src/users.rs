@@ -13,7 +13,7 @@ use crate::{next_id, write_events};
 pub struct SqliteUsers(pub SqlitePool);
 
 /// Every column of `users`, in [`Row`]'s order.
-const COLUMNS: &str = "id, username, owner_id, status, plan_id, data_limit, reset_strategy, expire_at, on_hold_duration, on_hold_until, device_limit, ip_limit, note, used_traffic, lifetime_traffic, traffic_reset_at, online_at, created_at, updated_at";
+const COLUMNS: &str = "id, username, owner_id, status, plan_id, data_limit, reset_strategy, expire_at, on_hold_duration, on_hold_until, device_limit, ip_limit, note, telegram_id, used_traffic, lifetime_traffic, traffic_reset_at, online_at, created_at, updated_at";
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -30,6 +30,7 @@ struct Row {
     device_limit: Option<i64>,
     ip_limit: Option<i64>,
     note: Option<String>,
+    telegram_id: Option<i64>,
     used_traffic: i64,
     lifetime_traffic: i64,
     traffic_reset_at: i64,
@@ -88,6 +89,7 @@ fn restore(r: Row, credentials: Vec<CredentialRow>, queue: Vec<QueueRow>) -> Res
         device_limit: r.device_limit,
         ip_limit: r.ip_limit,
         note: r.note,
+        telegram_id: r.telegram_id,
         used: Bytes::new(r.used_traffic)?,
         lifetime: Bytes::new(r.lifetime_traffic)?,
         traffic_reset_at: UnixTime(r.traffic_reset_at),
@@ -179,11 +181,11 @@ impl UserRepo for SqliteUsers {
         let mut tx = self.0.begin().await?;
         let s = user.state();
         sqlx::query(&format!(
-            "INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
+            "INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
              username = excluded.username, owner_id = excluded.owner_id, status = excluded.status, plan_id = excluded.plan_id, \
              data_limit = excluded.data_limit, reset_strategy = excluded.reset_strategy, expire_at = excluded.expire_at, \
              on_hold_duration = excluded.on_hold_duration, on_hold_until = excluded.on_hold_until, device_limit = excluded.device_limit, \
-             ip_limit = excluded.ip_limit, note = excluded.note, used_traffic = excluded.used_traffic, \
+             ip_limit = excluded.ip_limit, note = excluded.note, telegram_id = excluded.telegram_id, used_traffic = excluded.used_traffic, \
              lifetime_traffic = excluded.lifetime_traffic, traffic_reset_at = excluded.traffic_reset_at, \
              online_at = excluded.online_at, updated_at = excluded.updated_at"
         ))
@@ -200,6 +202,7 @@ impl UserRepo for SqliteUsers {
             .bind(s.device_limit)
             .bind(s.ip_limit)
             .bind(s.note.as_deref())
+            .bind(s.telegram_id)
             .bind(s.used.get())
             .bind(s.lifetime.get())
             .bind(s.traffic_reset_at.secs())

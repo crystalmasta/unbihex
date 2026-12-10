@@ -1,0 +1,242 @@
+//! Subscription bodies and headers: pure functions from share entries to text. Every client
+//! reads share links; sing-box and clash-meta (mihomo) clients get their own configs.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use chrono::DateTime;
+use panel_kernel::UnixTime;
+use serde_json::{Value, json};
+
+/// How a client reaches one inbound through one host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntrySecurity {
+    Reality { sni: String, fingerprint: String, public_key: String, short_id: String },
+    Tls { sni: String, fingerprint: String },
+}
+
+/// One server in a subscription.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareEntry {
+    pub remark: String,
+    /// Domain, IPv4 or IPv6 (without brackets).
+    pub address: String,
+    pub port: u16,
+    pub uuid: String,
+    /// `xtls-rprx-vision` or empty.
+    pub flow: String,
+    pub security: EntrySecurity,
+}
+
+/// What a subscription is rendered as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Base64 of share links, one per line (every client).
+    Links,
+    SingBox,
+    Clash,
+}
+
+/// `?format=` wins (`links`, `singbox`, `clash`); else the User-Agent, lowercased: it contains
+/// `sing-box`, `sfa/`, `sfi/` or `sfm/` → `SingBox`; `clash`, `mihomo`, `stash` or `verge` →
+/// `Clash`; anything else → `Links`.
+pub fn pick_format(query: Option<&str>, user_agent: &str) -> Format {
+    todo!()
+}
+
+/// Percent-encoding for URL parts: keeps `A-Z a-z 0-9 - . _ ~`, every other byte of the
+/// UTF-8 text becomes `%XX` (uppercase hex).
+pub fn percent(s: &str) -> String {
+    todo!()
+}
+
+/// `vless://{uuid}@{host}:{port}?{params}#{percent(remark)}` where `host` is the address, in
+/// `[...]` when it contains `:` (IPv6). Params in this order, values through [`percent`]:
+/// `type=tcp`, `encryption=none`, `flow={flow}` (only when not empty), `security=reality` or
+/// `security=tls`, `sni={sni}`, `fp={fingerprint}` (only when not empty), and for REALITY
+/// `pbk={public_key}`, `sid={short_id}`.
+pub fn vless_link(e: &ShareEntry) -> String {
+    todo!()
+}
+
+/// Standard base64 (with padding) of every [`vless_link`] joined by `\n`.
+pub fn links_body(entries: &[ShareEntry]) -> String {
+    todo!()
+}
+
+/// One sing-box outbound: `{"type": "vless", "tag": remark, "server": address, "server_port": port,
+/// "uuid": uuid, "flow": flow, "tls": {"enabled": true, "server_name": sni, "utls": {"enabled": true,
+/// "fingerprint": fingerprint}}}`, and for REALITY `"reality": {"enabled": true, "public_key": ..,
+/// "short_id": ..}` inside `"tls"`. An empty fingerprint leaves `"utls"` out.
+pub fn singbox_outbound(e: &ShareEntry) -> Value {
+    todo!()
+}
+
+/// A sing-box config: `{"outbounds": [ a `{"type": "selector", "tag": "proxy", "outbounds": [every
+/// remark]}`, every [`singbox_outbound`], `{"type": "direct", "tag": "direct"}` ], "route": {"final":
+/// "proxy"}}`, pretty-printed (`serde_json::to_string_pretty`).
+pub fn singbox_body(entries: &[ShareEntry]) -> String {
+    todo!()
+}
+
+/// One clash-meta proxy: `{"name": remark, "type": "vless", "server": address, "port": port, "uuid":
+/// uuid, "network": "tcp", "udp": true, "tls": true, "flow": flow, "servername": sni,
+/// "client-fingerprint": fingerprint}` (`flow` and `client-fingerprint` only when not empty), and for
+/// REALITY `"reality-opts": {"public-key": .., "short-id": ..}`.
+pub fn clash_proxy(e: &ShareEntry) -> Value {
+    todo!()
+}
+
+/// A clash-meta config in YAML whose values are JSON (a YAML 1.2 subset):
+/// `proxies:` then one line `  - {json}` per [`clash_proxy`]; `proxy-groups:` then
+/// `  - {"name": "PROXY", "type": "select", "proxies": [every remark]}`; `rules:` then `  - MATCH,PROXY`;
+/// every line ends with `\n`.
+pub fn clash_body(entries: &[ShareEntry]) -> String {
+    todo!()
+}
+
+/// What a remark template may say about the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemarkVars {
+    pub username: String,
+    /// `active`, `limited`, …
+    pub status: String,
+    /// Bytes left; `None`: unlimited.
+    pub data_left: Option<i64>,
+    pub expire_at: Option<UnixTime>,
+    pub now: UnixTime,
+}
+
+/// Replaces `{USERNAME}`, `{STATUS}`, `{DATA_LEFT}` (bytes / 2^30 with one decimal and ` GB`, e.g.
+/// `12.5 GB`; `∞` when unlimited), `{DAYS_LEFT}` (whole days until `expire_at`, rounded down, never
+/// below 0; `∞` without expiry) and `{EXPIRE_DATE}` (`YYYY-MM-DD` of `expire_at` in UTC, via
+/// `DateTime::from_timestamp(secs, 0)` and `format("%Y-%m-%d")`; `∞` without expiry).
+pub fn expand_remark(template: &str, v: &RemarkVars) -> String {
+    todo!()
+}
+
+/// `subscription-userinfo`: `upload=0; download={used}; total={limit or 0}; expire={expire or 0}`.
+pub fn userinfo_header(used: i64, limit: Option<i64>, expire_at: Option<UnixTime>) -> String {
+    todo!()
+}
+
+/// `profile-title`: `base64:` and the standard base64 of the title (any language fits a header).
+pub fn title_header(title: &str) -> String {
+    todo!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UUID: &str = "6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6";
+
+    fn reality() -> ShareEntry {
+        ShareEntry {
+            remark: "NL alice".into(),
+            address: "nl.example.com".into(),
+            port: 443,
+            uuid: UUID.into(),
+            flow: "xtls-rprx-vision".into(),
+            security: EntrySecurity::Reality { sni: "www.example.com".into(), fingerprint: "chrome".into(), public_key: "PUBKEY".into(), short_id: "0123abcd".into() },
+        }
+    }
+
+    fn tls() -> ShareEntry {
+        ShareEntry {
+            remark: "DE".into(),
+            address: "2001:db8::1".into(),
+            port: 8443,
+            uuid: UUID.into(),
+            flow: String::new(),
+            security: EntrySecurity::Tls { sni: "vpn.example.com".into(), fingerprint: "firefox".into() },
+        }
+    }
+
+    #[test]
+    fn formats_are_picked_by_query_then_user_agent() {
+        assert_eq!(pick_format(Some("clash"), "sing-box 1.11"), Format::Clash);
+        assert_eq!(pick_format(None, "sing-box 1.11"), Format::SingBox);
+        assert_eq!(pick_format(None, "SFA/1.9.0"), Format::SingBox);
+        assert_eq!(pick_format(None, "clash-verge/v2.0"), Format::Clash);
+        assert_eq!(pick_format(None, "mihomo/1.18"), Format::Clash);
+        assert_eq!(pick_format(None, "Unbihex/0.2.17"), Format::Links);
+        assert_eq!(pick_format(Some("nonsense"), "v2rayNG/1.9"), Format::Links);
+    }
+
+    #[test]
+    fn percent_keeps_only_unreserved() {
+        assert_eq!(percent("NL alice"), "NL%20alice");
+        assert_eq!(percent("a-b.c_d~e"), "a-b.c_d~e");
+        assert_eq!(percent("Я#"), "%D0%AF%23");
+    }
+
+    #[test]
+    fn vless_links() {
+        assert_eq!(
+            vless_link(&reality()),
+            "vless://6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6@nl.example.com:443?type=tcp&encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.example.com&fp=chrome&pbk=PUBKEY&sid=0123abcd#NL%20alice"
+        );
+        assert_eq!(
+            vless_link(&tls()),
+            "vless://6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6@[2001:db8::1]:8443?type=tcp&encryption=none&security=tls&sni=vpn.example.com&fp=firefox#DE"
+        );
+        let decoded = String::from_utf8(STANDARD.decode(links_body(&[reality(), tls()])).unwrap()).unwrap();
+        assert_eq!(decoded, format!("{}\n{}", vless_link(&reality()), vless_link(&tls())));
+    }
+
+    #[test]
+    fn singbox_configs() {
+        let v: Value = serde_json::from_str(&singbox_body(&[reality(), tls()])).unwrap();
+        let obs = v["outbounds"].as_array().unwrap();
+        assert_eq!(obs.len(), 4);
+        assert_eq!(obs[0], json!({ "type": "selector", "tag": "proxy", "outbounds": ["NL alice", "DE"] }));
+        assert_eq!(obs[1]["tls"]["reality"], json!({ "enabled": true, "public_key": "PUBKEY", "short_id": "0123abcd" }));
+        assert_eq!(obs[1]["tls"]["utls"], json!({ "enabled": true, "fingerprint": "chrome" }));
+        assert_eq!((obs[1]["server_port"].clone(), obs[1]["flow"].clone()), (json!(443), json!("xtls-rprx-vision")));
+        assert_eq!(obs[2]["server"], "2001:db8::1");
+        assert!(obs[2]["tls"].get("reality").is_none());
+        assert_eq!(obs[3], json!({ "type": "direct", "tag": "direct" }));
+        assert_eq!(v["route"]["final"], "proxy");
+    }
+
+    #[test]
+    fn clash_configs() {
+        let body = clash_body(&[reality(), tls()]);
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines[0], "proxies:");
+        let p: Value = serde_json::from_str(lines[1].strip_prefix("  - ").unwrap()).unwrap();
+        assert_eq!(p["reality-opts"], json!({ "public-key": "PUBKEY", "short-id": "0123abcd" }));
+        assert_eq!((p["servername"].clone(), p["client-fingerprint"].clone(), p["tls"].clone()), (json!("www.example.com"), json!("chrome"), json!(true)));
+        let d: Value = serde_json::from_str(lines[2].strip_prefix("  - ").unwrap()).unwrap();
+        assert!(d.get("flow").is_none() && d.get("reality-opts").is_none());
+        assert_eq!(lines[3], "proxy-groups:");
+        let g: Value = serde_json::from_str(lines[4].strip_prefix("  - ").unwrap()).unwrap();
+        assert_eq!(g, json!({ "name": "PROXY", "type": "select", "proxies": ["NL alice", "DE"] }));
+        assert_eq!(&lines[5..], ["rules:", "  - MATCH,PROXY"]);
+        assert!(body.ends_with('\n'));
+    }
+
+    #[test]
+    fn remark_templates() {
+        // 2026-12-10 00:00 UTC = 1_796_860_800; expiry 10.5 days later.
+        let v = RemarkVars {
+            username: "alice".into(),
+            status: "active".into(),
+            data_left: Some(13_421_772_800), // 12.5 GB
+            expire_at: Some(UnixTime(1_796_860_800 + 10 * 86_400 + 43_200)),
+            now: UnixTime(1_796_860_800),
+        };
+        assert_eq!(expand_remark("{USERNAME} [{STATUS}] {DATA_LEFT} {DAYS_LEFT}d {EXPIRE_DATE}", &v), "alice [active] 12.5 GB 10d 2026-12-20");
+        let free = RemarkVars { data_left: None, expire_at: None, ..v.clone() };
+        assert_eq!(expand_remark("{DATA_LEFT}/{DAYS_LEFT}/{EXPIRE_DATE}", &free), "∞/∞/∞");
+        let past = RemarkVars { expire_at: Some(UnixTime(0)), ..v };
+        assert_eq!(expand_remark("{DAYS_LEFT}", &past), "0");
+    }
+
+    #[test]
+    fn headers() {
+        assert_eq!(userinfo_header(1000, Some(5000), Some(UnixTime(1_900_000_000))), "upload=0; download=1000; total=5000; expire=1900000000");
+        assert_eq!(userinfo_header(0, None, None), "upload=0; download=0; total=0; expire=0");
+        assert_eq!(title_header("Мой VPN"), format!("base64:{}", STANDARD.encode("Мой VPN")));
+    }
+}

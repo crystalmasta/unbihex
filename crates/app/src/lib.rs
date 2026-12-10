@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod core;
 pub mod error;
 pub mod events;
+pub mod formats;
 pub mod iam;
 pub mod limiter;
 pub mod network;
