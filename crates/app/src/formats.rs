@@ -1,10 +1,7 @@
-//! Subscription bodies and headers: pure functions from share entries to text. Every client
-//! reads share links; sing-box and clash-meta (mihomo) clients get their own configs.
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::DateTime;
-use panel_kernel::UnixTime;
+use chrono::{DateTime, Utc};
+use panel_kernel::{UnixTime, Bytes};
 use serde_json::{Value, json};
 
 /// How a client reaches one inbound through one host.
@@ -12,6 +9,20 @@ use serde_json::{Value, json};
 pub enum EntrySecurity {
     Reality { sni: String, fingerprint: String, public_key: String, short_id: String },
     Tls { sni: String, fingerprint: String },
+}
+
+impl EntrySecurity {
+    pub fn sni(&self) -> &str {
+        match self {
+            EntrySecurity::Reality { sni, .. } | EntrySecurity::Tls { sni, .. } => sni,
+        }
+    }
+    /// `None` when empty.
+    pub fn fingerprint(&self) -> Option<&str> {
+        match self {
+            EntrySecurity::Reality { fingerprint, .. } | EntrySecurity::Tls { fingerprint, .. } => Some(fingerprint.as_str()).filter(|f| !f.is_empty()),
+        }
+    }
 }
 
 /// One server in a subscription.
@@ -40,13 +51,35 @@ pub enum Format {
 /// `sing-box`, `sfa/`, `sfi/` or `sfm/` → `SingBox`; `clash`, `mihomo`, `stash` or `verge` →
 /// `Clash`; anything else → `Links`.
 pub fn pick_format(query: Option<&str>, user_agent: &str) -> Format {
-    todo!()
+    match query {
+        Some("links") => return Format::Links,
+        Some("singbox") => return Format::SingBox,
+        Some("clash") => return Format::Clash,
+        _ => {}
+    }
+    let ua = user_agent.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| ua.contains(w));
+    if has(&["sing-box", "sfa/", "sfi/", "sfm/"]) {
+        Format::SingBox
+    } else if has(&["clash", "mihomo", "stash", "verge"]) {
+        Format::Clash
+    } else {
+        Format::Links
+    }
 }
 
 /// Percent-encoding for URL parts: keeps `A-Z a-z 0-9 - . _ ~`, every other byte of the
 /// UTF-8 text becomes `%XX` (uppercase hex).
 pub fn percent(s: &str) -> String {
-    todo!()
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// `vless://{uuid}@{host}:{port}?{params}#{percent(remark)}` where `host` is the address, in
@@ -55,12 +88,27 @@ pub fn percent(s: &str) -> String {
 /// `security=tls`, `sni={sni}`, `fp={fingerprint}` (only when not empty), and for REALITY
 /// `pbk={public_key}`, `sid={short_id}`.
 pub fn vless_link(e: &ShareEntry) -> String {
-    todo!()
+    let host = if e.address.contains(':') { format!("[{}]", e.address) } else { e.address.clone() };
+    let mut params: Vec<(&str, &str)> = vec![("type", "tcp"), ("encryption", "none")];
+    if !e.flow.is_empty() {
+        params.push(("flow", &e.flow));
+    }
+    params.push(("security", if matches!(e.security, EntrySecurity::Reality { .. }) { "reality" } else { "tls" }));
+    params.push(("sni", e.security.sni()));
+    if let Some(fp) = e.security.fingerprint() {
+        params.push(("fp", fp));
+    }
+    if let EntrySecurity::Reality { public_key, short_id, .. } = &e.security {
+        params.push(("pbk", public_key));
+        params.push(("sid", short_id));
+    }
+    let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", percent(v))).collect();
+    format!("vless://{}@{host}:{}?{}#{}", e.uuid, e.port, query.join("&"), percent(&e.remark))
 }
 
 /// Standard base64 (with padding) of every [`vless_link`] joined by `\n`.
 pub fn links_body(entries: &[ShareEntry]) -> String {
-    todo!()
+    STANDARD.encode(entries.iter().map(vless_link).collect::<Vec<_>>().join("\n"))
 }
 
 /// One sing-box outbound: `{"type": "vless", "tag": remark, "server": address, "server_port": port,
@@ -68,14 +116,55 @@ pub fn links_body(entries: &[ShareEntry]) -> String {
 /// "fingerprint": fingerprint}}}`, and for REALITY `"reality": {"enabled": true, "public_key": ..,
 /// "short_id": ..}` inside `"tls"`. An empty fingerprint leaves `"utls"` out.
 pub fn singbox_outbound(e: &ShareEntry) -> Value {
-    todo!()
+    let mut tls = json!({
+        "enabled": true,
+        "server_name": e.security.sni(),
+    });
+    if let EntrySecurity::Reality { public_key, short_id, .. } = &e.security {
+        tls["reality"] = json!({
+            "enabled": true,
+            "public_key": public_key,
+            "short_id": short_id,
+        });
+    }
+    if let Some(fingerprint) = e.security.fingerprint() {
+        tls["utls"] = json!({
+            "enabled": true,
+            "fingerprint": fingerprint,
+        });
+    }
+    json!({
+        "type": "vless",
+        "tag": e.remark,
+        "server": e.address,
+        "server_port": e.port,
+        "uuid": e.uuid,
+        "flow": e.flow,
+        "tls": tls,
+    })
 }
 
 /// A sing-box config: `{"outbounds": [ a `{"type": "selector", "tag": "proxy", "outbounds": [every
 /// remark]}`, every [`singbox_outbound`], `{"type": "direct", "tag": "direct"}` ], "route": {"final":
 /// "proxy"}}`, pretty-printed (`serde_json::to_string_pretty`).
 pub fn singbox_body(entries: &[ShareEntry]) -> String {
-    todo!()
+    let mut outbounds = vec![
+        json!({
+            "type": "selector",
+            "tag": "proxy",
+            "outbounds": entries.iter().map(|e| &e.remark).collect::<Vec<_>>(),
+        }),
+    ];
+    for e in entries {
+        outbounds.push(singbox_outbound(e));
+    }
+    outbounds.push(json!({
+        "type": "direct",
+        "tag": "direct",
+    }));
+    let config = json!({ "outbounds": outbounds, "route": { "final": "proxy" } });
+    // Serialising a Value cannot fail.
+    serde_json::to_string_pretty(&config).unwrap_or_default()
 }
 
 /// One clash-meta proxy: `{"name": remark, "type": "vless", "server": address, "port": port, "uuid":
@@ -83,7 +172,27 @@ pub fn singbox_body(entries: &[ShareEntry]) -> String {
 /// "client-fingerprint": fingerprint}` (`flow` and `client-fingerprint` only when not empty), and for
 /// REALITY `"reality-opts": {"public-key": .., "short-id": ..}`.
 pub fn clash_proxy(e: &ShareEntry) -> Value {
-    todo!()
+    let mut p = json!({
+        "name": e.remark,
+        "type": "vless",
+        "server": e.address,
+        "port": e.port,
+        "uuid": e.uuid,
+        "network": "tcp",
+        "udp": true,
+        "tls": true,
+        "servername": e.security.sni(),
+    });
+    if !e.flow.is_empty() {
+        p["flow"] = json!(e.flow);
+    }
+    if let Some(fp) = e.security.fingerprint() {
+        p["client-fingerprint"] = json!(fp);
+    }
+    if let EntrySecurity::Reality { public_key, short_id, .. } = &e.security {
+        p["reality-opts"] = json!({ "public-key": public_key, "short-id": short_id });
+    }
+    p
 }
 
 /// A clash-meta config in YAML whose values are JSON (a YAML 1.2 subset):
@@ -91,7 +200,14 @@ pub fn clash_proxy(e: &ShareEntry) -> Value {
 /// `  - {"name": "PROXY", "type": "select", "proxies": [every remark]}`; `rules:` then `  - MATCH,PROXY`;
 /// every line ends with `\n`.
 pub fn clash_body(entries: &[ShareEntry]) -> String {
-    todo!()
+    let mut out = String::from("proxies:\n");
+    for e in entries {
+        out.push_str(&format!("  - {}\n", clash_proxy(e)));
+    }
+    let names: Vec<&str> = entries.iter().map(|e| e.remark.as_str()).collect();
+    out.push_str(&format!("proxy-groups:\n  - {}\n", json!({ "name": "PROXY", "type": "select", "proxies": names })));
+    out.push_str("rules:\n  - MATCH,PROXY\n");
+    out
 }
 
 /// What a remark template may say about the user.
@@ -111,17 +227,24 @@ pub struct RemarkVars {
 /// below 0; `∞` without expiry) and `{EXPIRE_DATE}` (`YYYY-MM-DD` of `expire_at` in UTC, via
 /// `DateTime::from_timestamp(secs, 0)` and `format("%Y-%m-%d")`; `∞` without expiry).
 pub fn expand_remark(template: &str, v: &RemarkVars) -> String {
-    todo!()
+    let data_left = v.data_left.map_or_else(|| "∞".into(), |b| format!("{:.1} GB", b as f64 / (1 << 30) as f64));
+    let days_left = v.expire_at.map_or_else(|| "∞".into(), |e| ((e.secs() - v.now.secs()) / 86400).max(0).to_string());
+    let expire_date = v.expire_at.map_or_else(|| "∞".into(), |e| DateTime::from_timestamp(e.secs(), 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_else(|| "∞".into()));
+    template.replace("{USERNAME}", &v.username)
+        .replace("{STATUS}", &v.status)
+        .replace("{DATA_LEFT}", &data_left)
+        .replace("{DAYS_LEFT}", &days_left)
+        .replace("{EXPIRE_DATE}", &expire_date)
 }
 
 /// `subscription-userinfo`: `upload=0; download={used}; total={limit or 0}; expire={expire or 0}`.
 pub fn userinfo_header(used: i64, limit: Option<i64>, expire_at: Option<UnixTime>) -> String {
-    todo!()
+    format!("upload=0; download={}; total={}; expire={}", used, limit.unwrap_or(0), expire_at.map_or(0, |e| e.secs()))
 }
 
 /// `profile-title`: `base64:` and the standard base64 of the title (any language fits a header).
 pub fn title_header(title: &str) -> String {
-    todo!()
+    format!("base64:{}", STANDARD.encode(title))
 }
 
 #[cfg(test)]
