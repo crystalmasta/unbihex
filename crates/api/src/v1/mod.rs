@@ -1,5 +1,6 @@
 //! API v1 of the admin listener.
 
+mod access;
 mod admins;
 mod audit;
 mod auth;
@@ -19,4 +20,5 @@ pub fn routes() -> Router<Shared> {
         .merge(plans::routes())
         .merge(users::routes())
         .merge(network::routes())
+        .merge(access::routes())
 }

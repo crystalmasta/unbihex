@@ -17,8 +17,13 @@ pub struct Config {
     pub refresh_days: i64,
     /// `OWNER_USERNAME` / `OWNER_PASSWORD`: the first owner, made at start when there is none.
     pub owner: Option<(String, String)>,
-    /// `TELEGRAM_BOT_TOKEN`: alarms go to owners with a `telegram_id` through this bot.
+    /// `TELEGRAM_BOT_TOKEN`: alarms go to owners with a `telegram_id` through this bot; users
+    /// log into the portal with Telegram through it.
     pub telegram_bot_token: Option<String>,
+    /// `PUBLIC_RATE_PER_MINUTE`, 120 by default: requests per client address on the public listener.
+    pub public_rate_per_minute: u32,
+    /// `PUBLIC_TRUST_PROXY=true` behind a reverse proxy: its `X-Forwarded-For` names the client.
+    pub public_trust_proxy: bool,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -47,6 +52,8 @@ impl Config {
             refresh_days: parsed("REFRESH_TOKEN_DAYS", 30)?,
             owner: var("OWNER_USERNAME").zip(var("OWNER_PASSWORD")),
             telegram_bot_token: var("TELEGRAM_BOT_TOKEN"),
+            public_rate_per_minute: parsed("PUBLIC_RATE_PER_MINUTE", 120)?,
+            public_trust_proxy: parsed("PUBLIC_TRUST_PROXY", false)?,
         })
     }
 }

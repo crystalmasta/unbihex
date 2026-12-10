@@ -7,6 +7,7 @@ use panel_kernel::ResetStrategy;
 use panel_subscribers::UserStatus;
 
 pub use crate::convert::*;
+pub use crate::access_convert::*;
 pub use crate::net_convert::*;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -580,4 +581,83 @@ pub struct OnlineView {
     pub user_id: i64,
     pub connections: u32,
     pub ips: Vec<String>,
+}
+
+// ---------------------------------------------------------------- subscriptions and portal (stage 4)
+
+#[derive(Debug, Deserialize)]
+pub struct SubQuery {
+    /// `links`, `singbox` or `clash`; else by User-Agent.
+    pub format: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubInfoView {
+    pub username: String,
+    pub status: &'static str,
+    pub used_traffic: i64,
+    pub data_limit: Option<i64>,
+    pub expire_at: Option<i64>,
+    pub online_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PortalLinkBody {
+    /// A subscription link or its token.
+    pub link: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PortalLoginView {
+    pub token: String,
+    pub expires_in: i64,
+    /// Always `"bearer"`.
+    pub token_type: &'static str,
+}
+
+/// The user as the portal shows it: no credentials, no notes.
+#[derive(Debug, Serialize)]
+pub struct PortalMeView {
+    pub username: String,
+    pub status: &'static str,
+    pub used_traffic: i64,
+    pub data_limit: Option<i64>,
+    pub expire_at: Option<i64>,
+    pub online_at: Option<i64>,
+    pub plan_id: Option<i64>,
+    pub device_limit: Option<i64>,
+    pub created_at: i64,
+}
+
+/// A device; its hwid is not shown.
+#[derive(Debug, Serialize)]
+pub struct DeviceView {
+    pub id: i64,
+    pub os: Option<String>,
+    pub os_version: Option<String>,
+    pub model: Option<String>,
+    pub app_version: Option<String>,
+    pub user_agent: Option<String>,
+    pub ip: Option<String>,
+    pub first_seen: i64,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinksView {
+    pub links: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkView {
+    pub link: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PortalInfoView {
+    pub title: String,
+    pub support_url: Option<String>,
+    pub announcements: Vec<String>,
+    pub link_login: bool,
+    pub telegram_login: bool,
 }

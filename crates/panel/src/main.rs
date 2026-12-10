@@ -39,6 +39,8 @@ pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings, core: Ar
         outbox: r.outbox,
         core,
         keys: Arc::new(X25519Keys),
+        access: r.access,
+        prefs: r.settings,
         alerts: Alerts::new(alerts),
         hasher: Arc::new(BcryptHasher),
         tokens: Arc::new(JwtTokens::new(jwt_secret)),
@@ -79,7 +81,12 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let cfg = config::Config::from_env()?;
     let pool = panel_infra::open(&cfg.database_url).await?;
-    let settings = Settings { access_minutes: cfg.access_minutes, refresh_days: cfg.refresh_days, ..Settings::default() };
+    let settings = Settings {
+        access_minutes: cfg.access_minutes,
+        refresh_days: cfg.refresh_days,
+        telegram_bot_token: cfg.telegram_bot_token.clone(),
+        ..Settings::default()
+    };
     let core = Arc::new(panel_core_local::LocalCore::start().await?);
     let mut sinks: Vec<Arc<dyn AlertSink>> = Vec::new();
     if let Some(token) = &cfg.telegram_bot_token {
@@ -105,7 +112,7 @@ async fn main() -> anyhow::Result<()> {
     if args.role != Role::Admin {
         let l = tokio::net::TcpListener::bind(cfg.public_listen).await?;
         tracing::info!("public listener on http://{}", cfg.public_listen);
-        let router = panel_api::public_router(app.clone());
+        let router = panel_api::public_router(app.clone(), cfg.public_rate_per_minute, cfg.public_trust_proxy);
         servers.spawn(async move { axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await });
     }
     tokio::select! {

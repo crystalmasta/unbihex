@@ -2221,6 +2221,7 @@ dependencies = [
  "panel-kernel",
  "panel-network",
  "panel-subscribers",
+ "parking_lot",
  "rand 0.8.8",
  "serde",
  "serde_json",

@@ -15,6 +15,7 @@ panel-catalog = { path = "../catalog" }
 panel-iam = { path = "../iam" }
 panel-kernel = { path = "../kernel" }
 panel-network = { path = "../network" }
+parking_lot = "0.12"
 panel-subscribers = { path = "../subscribers" }
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }

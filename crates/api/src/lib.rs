@@ -3,9 +3,12 @@
 //! turn the result back into JSON; errors keep the `{"error", "message"}` shape (and `ref` on
 //! a 500).
 
+mod access_convert;
 mod convert;
 pub mod dto;
 mod net_convert;
+mod public;
+pub mod ratelimit;
 pub mod observe;
 mod v1;
 
@@ -108,8 +111,23 @@ pub fn admin_router(app: Shared) -> Router {
     observe::layer(Router::new().nest("/api/v1", v1::routes()).with_state(app))
 }
 
-/// The public listener: subscriptions and the client portal (stage 4). Anything else is a bare
-/// 404 that says nothing about what runs here.
-pub fn public_router(app: Shared) -> Router {
-    observe::layer(Router::new().fallback(|| async { StatusCode::NOT_FOUND }).with_state(app))
+/// The public listener: subscriptions and the client portal, `per_minute` requests per client
+/// address (`trust_proxy`: behind a reverse proxy, its `X-Forwarded-For` names the client).
+/// Anything else is a bare 404 that says nothing about what runs here.
+pub fn public_router(app: Shared, per_minute: u32, trust_proxy: bool) -> Router {
+    let limits = ratelimit::RateLimit::new(per_minute, trust_proxy);
+    let routes = public::routes().fallback(|| async { StatusCode::NOT_FOUND }).with_state(app);
+    observe::layer(routes.layer(axum::middleware::from_fn(move |req, next| ratelimit::limit(limits.clone(), req, next))))
+}
+
+/// A user logged into the portal (bearer token of a portal session), else 401.
+pub struct PortalAuth(pub panel_app::portal::PortalActor);
+
+impl FromRequestParts<Shared> for PortalAuth {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Self::Rejection> {
+        let token = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+        Ok(PortalAuth(app.portal_authenticate(token).await?))
+    }
 }
