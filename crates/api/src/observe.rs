@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use tower_http::catch_panic::CatchPanicLayer;
 use tracing::Instrument;
 
-use crate::error::ApiError;
+use crate::ApiError;
 
 tokio::task_local! {
     static REQUEST_ID: String;

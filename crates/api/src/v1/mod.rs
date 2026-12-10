@@ -1,0 +1,20 @@
+//! API v1 of the admin listener.
+
+mod admins;
+mod audit;
+mod auth;
+mod plans;
+mod users;
+
+use axum::Router;
+
+use crate::Shared;
+
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .merge(auth::routes())
+        .merge(admins::routes())
+        .merge(audit::routes())
+        .merge(plans::routes())
+        .merge(users::routes())
+}
