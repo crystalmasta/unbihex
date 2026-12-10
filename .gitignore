@@ -1,0 +1,6 @@
+/target
+*.sqlite3
+*.sqlite3-*
+.env
+# local model tasks (local-coder)
+.coder/

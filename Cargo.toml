@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["crates/panel"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "BUSL-1.1"
+authors = ["Crystalmasta (https://github.com/crystalmasta)"]
