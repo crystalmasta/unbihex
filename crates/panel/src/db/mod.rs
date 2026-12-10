@@ -2,8 +2,12 @@
 
 pub mod admins;
 pub mod audit;
+pub mod credentials;
+pub mod plans;
 pub mod sessions;
 pub mod settings;
+pub mod user_plans;
+pub mod users;
 
 use std::str::FromStr;
 

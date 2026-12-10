@@ -3,6 +3,8 @@
 mod admins;
 mod audit;
 mod auth;
+mod plans;
+mod users;
 
 use axum::Router;
 use serde::Deserialize;
@@ -11,6 +13,8 @@ use crate::AppState;
 
 pub fn routes() -> Router<AppState> {
     Router::new().merge(auth::routes()).merge(admins::routes()).merge(audit::routes())
+        .merge(plans::routes())
+        .merge(users::routes())
 }
 
 /// Paging of lists: `offset` 0 by default, `limit` 50 by default and at most 500.

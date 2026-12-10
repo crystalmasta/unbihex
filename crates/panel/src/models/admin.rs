@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::double_option;
+
 /// `owner` manages admins and settings; `admin` manages its own users within its quotas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -91,9 +93,4 @@ pub struct AdminPatch {
     pub max_traffic: Option<Option<i64>>,
     #[serde(default, deserialize_with = "double_option")]
     pub telegram_id: Option<Option<i64>>,
-}
-
-/// `Some(None)` for an explicit `null`, `None` for an absent field.
-fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
-    Option::<i64>::deserialize(d).map(Some)
 }
