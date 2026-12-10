@@ -7,6 +7,7 @@ use panel_kernel::ResetStrategy;
 use panel_subscribers::UserStatus;
 
 pub use crate::convert::*;
+pub use crate::net_convert::*;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -469,4 +470,109 @@ pub struct AuditQuery {
 /// `(offset >= 0, 1 <= limit <= 500)`, defaults 0 and 50.
 pub fn paging(offset: Option<i64>, limit: Option<i64>) -> (i64, i64) {
     (offset.unwrap_or(0).max(0), limit.unwrap_or(50).clamp(1, 500))
+}
+
+// ---------------------------------------------------------------- network (stage 3)
+
+fn any_address() -> String {
+    "0.0.0.0".into()
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// How an inbound is secured; `type` tells which.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SecurityBody {
+    Reality {
+        dest: String,
+        server_names: Vec<String>,
+        /// Empty: the panel makes a key pair.
+        #[serde(default)]
+        private_key: String,
+        /// Empty: the panel makes one random id.
+        #[serde(default)]
+        short_ids: Vec<String>,
+    },
+    Tls {
+        certificate_file: String,
+        key_file: String,
+    },
+}
+
+/// Body of `POST /inbounds` and `PUT /inbounds/{id}` (the whole inbound).
+#[derive(Clone, Debug, Deserialize)]
+pub struct InboundBody {
+    pub tag: String,
+    #[serde(default = "any_address")]
+    pub listen: String,
+    pub port: u16,
+    pub security: SecurityBody,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+/// The private key never leaves the panel.
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SecurityView {
+    Reality { dest: String, server_names: Vec<String>, public_key: String, short_ids: Vec<String> },
+    Tls { certificate_file: String, key_file: String },
+}
+
+#[derive(Debug, Serialize)]
+pub struct InboundView {
+    pub id: i64,
+    pub tag: String,
+    pub listen: String,
+    pub port: u16,
+    pub security: SecurityView,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Body of `POST /hosts` and `PUT /hosts/{id}`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HostBody {
+    pub inbound_id: i64,
+    pub remark: String,
+    pub address: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub sni: Option<String>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HostView {
+    pub id: i64,
+    pub inbound_id: i64,
+    pub remark: String,
+    pub address: String,
+    pub port: Option<u16>,
+    pub sni: Option<String>,
+    pub fingerprint: Option<String>,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HostsQuery {
+    pub inbound_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OnlineView {
+    /// The user's id.
+    pub user_id: i64,
+    pub connections: u32,
+    pub ips: Vec<String>,
 }

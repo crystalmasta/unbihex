@@ -5,6 +5,7 @@
 
 mod convert;
 pub mod dto;
+mod net_convert;
 pub mod observe;
 mod v1;
 

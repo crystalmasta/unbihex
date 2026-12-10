@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
+base64 = "0.22"
 bcrypt = "0.17"
 jsonwebtoken = "9"
 panel-app = { path = "../app" }
@@ -19,11 +20,13 @@ panel-kernel = { path = "../kernel" }
 panel-network = { path = "../network" }
 panel-subscribers = { path = "../subscribers" }
 rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 tokio = { version = "1", features = ["rt"] }
 tracing = "0.1"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

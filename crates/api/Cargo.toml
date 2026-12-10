@@ -14,6 +14,7 @@ panel-app = { path = "../app" }
 panel-catalog = { path = "../catalog" }
 panel-iam = { path = "../iam" }
 panel-kernel = { path = "../kernel" }
+panel-network = { path = "../network" }
 panel-subscribers = { path = "../subscribers" }
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }

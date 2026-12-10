@@ -19,6 +19,14 @@ tokio::task_local! {
     static REQUEST_ID: String;
 }
 
+/// Answers with a 5xx status since start (for the error-spike alarm).
+static SERVER_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many 5xx answers both listeners gave since start.
+pub fn server_errors() -> u64 {
+    SERVER_ERRORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The id of the request being handled, outside a request `None`.
 pub fn request_id() -> Option<String> {
     REQUEST_ID.try_with(Clone::clone).ok()
@@ -39,6 +47,7 @@ async fn request_scope(req: Request, next: Next) -> Response {
     let ms = started.elapsed().as_millis() as u64;
     span.in_scope(|| {
         if status.is_server_error() {
+            SERVER_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tracing::warn!(status = status.as_u16(), ms, "request failed");
         } else {
             tracing::debug!(status = status.as_u16(), ms, "request done");

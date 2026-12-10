@@ -3,6 +3,7 @@
 mod admins;
 mod audit;
 mod auth;
+mod network;
 mod plans;
 mod users;
 
@@ -17,4 +18,5 @@ pub fn routes() -> Router<Shared> {
         .merge(audit::routes())
         .merge(plans::routes())
         .merge(users::routes())
+        .merge(network::routes())
 }

@@ -17,6 +17,8 @@ pub struct Config {
     pub refresh_days: i64,
     /// `OWNER_USERNAME` / `OWNER_PASSWORD`: the first owner, made at start when there is none.
     pub owner: Option<(String, String)>,
+    /// `TELEGRAM_BOT_TOKEN`: alarms go to owners with a `telegram_id` through this bot.
+    pub telegram_bot_token: Option<String>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -44,6 +46,7 @@ impl Config {
             access_minutes: parsed("ACCESS_TOKEN_MINUTES", 15)?,
             refresh_days: parsed("REFRESH_TOKEN_DAYS", 30)?,
             owner: var("OWNER_USERNAME").zip(var("OWNER_PASSWORD")),
+            telegram_bot_token: var("TELEGRAM_BOT_TOKEN"),
         })
     }
 }

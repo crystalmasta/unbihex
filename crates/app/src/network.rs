@@ -27,9 +27,13 @@ fn host_not_found() -> AppError {
 
 impl App {
     /// REALITY keys: an empty private key gets a fresh pair; a given private key gets its
-    /// public key (a typed public key is never trusted).
+    /// public key (a typed public key is never trusted); no short ids get one random id.
     fn fill_keys(&self, spec: &mut InboundSpec) -> AppResult<()> {
         if let Security::Reality(r) = &mut spec.security {
+            if r.short_ids.is_empty() {
+                let id: [u8; 4] = panel_kernel::random_bytes(self.random.as_ref());
+                r.short_ids.push(id.iter().map(|b| format!("{b:02x}")).collect());
+            }
             if r.private_key.trim().is_empty() {
                 (r.private_key, r.public_key) = self.keys.generate();
             } else {
@@ -87,6 +91,12 @@ impl App {
         self.inbounds.delete(id, &events).await?;
         self.push_inbounds().await;
         Ok(())
+    }
+
+    /// Who is connected to the core now (owners only).
+    pub async fn online(&self, actor: &Actor) -> AppResult<Vec<crate::ports::CoreOnline>> {
+        actor.owner_only("see who is online")?;
+        Ok(self.core.online().await?)
     }
 
     pub async fn list_hosts(&self, actor: &Actor, inbound: Option<InboundId>) -> AppResult<Vec<Host>> {

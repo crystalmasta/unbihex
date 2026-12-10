@@ -15,7 +15,8 @@ const OWNER: (&str, &str) = ("root", "rootpass1");
 /// Admin and public routers over one fresh database with the owner made.
 async fn app() -> (Router, Router, Shared) {
     let pool = panel_infra::memory().await.unwrap();
-    let app = crate::build(&pool, "test-secret".into(), panel_app::Settings::default());
+    let core = std::sync::Arc::new(panel_core_local::LocalCore::start().await.unwrap());
+    let app = crate::build(&pool, "test-secret".into(), panel_app::Settings::default(), core, Vec::new());
     app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
     (panel_api::admin_router(app.clone()), panel_api::public_router(app.clone()), app)
 }

@@ -5,15 +5,18 @@
 //! reachable from the internet.
 
 mod config;
+mod jobs;
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
 
 use clap::{Parser, ValueEnum};
+use panel_app::alerts::Alerts;
 use panel_app::limiter::LoginLimiter;
+use panel_app::ports::{AlertSink, Core};
 use panel_app::{App, Settings};
-use panel_infra::{BcryptHasher, JwtTokens, OsRandom, Repos, SystemClock};
+use panel_infra::{BcryptHasher, JwtTokens, OsRandom, Repos, SystemClock, X25519Keys};
 use sqlx::SqlitePool;
 
 /// Unix seconds now.
@@ -22,8 +25,8 @@ pub fn now() -> i64 {
 }
 
 /// The app on a database: SQLite repositories, bcrypt, HS256 tokens with `jwt_secret`, the
-/// system clock and the OS random source; 5 failed logins per 15 minutes.
-pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings) -> Arc<App> {
+/// system clock and the OS random source, X25519 keys; 5 failed logins per 15 minutes.
+pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings, core: Arc<dyn Core>, alerts: Vec<Arc<dyn AlertSink>>) -> Arc<App> {
     let r = Repos::new(pool);
     Arc::new(App {
         admins: r.admins,
@@ -31,6 +34,12 @@ pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings) -> Arc<A
         plans: r.plans,
         users: r.users,
         audit: r.audit,
+        inbounds: r.inbounds,
+        hosts: r.hosts,
+        outbox: r.outbox,
+        core,
+        keys: Arc::new(X25519Keys),
+        alerts: Alerts::new(alerts),
         hasher: Arc::new(BcryptHasher),
         tokens: Arc::new(JwtTokens::new(jwt_secret)),
         clock: Arc::new(SystemClock),
@@ -71,10 +80,20 @@ async fn main() -> anyhow::Result<()> {
     let cfg = config::Config::from_env()?;
     let pool = panel_infra::open(&cfg.database_url).await?;
     let settings = Settings { access_minutes: cfg.access_minutes, refresh_days: cfg.refresh_days, ..Settings::default() };
-    let app = build(&pool, panel_infra::jwt_secret(&pool).await?, settings);
+    let core = Arc::new(panel_core_local::LocalCore::start().await?);
+    let mut sinks: Vec<Arc<dyn AlertSink>> = Vec::new();
+    if let Some(token) = &cfg.telegram_bot_token {
+        sinks.push(Arc::new(panel_infra::TelegramAlerts::new(token.clone(), pool.clone())?));
+    }
+    let app = build(&pool, panel_infra::jwt_secret(&pool).await?, settings, core.clone(), sinks);
     if let Some((user, pass)) = &cfg.owner {
         app.bootstrap_owner(user, pass).await.map_err(|e| anyhow::anyhow!("owner {user}: {}", e.message))?;
     }
+    // The core starts from the whole desired state; the jobs keep it there.
+    if let Err(e) = app.sync_core().await {
+        tracing::warn!("first core sync: {}", e.message);
+    }
+    let _jobs = jobs::start(app.clone());
 
     let mut servers = tokio::task::JoinSet::new();
     if args.role != Role::Public {
@@ -93,5 +112,6 @@ async fn main() -> anyhow::Result<()> {
         _ = tokio::signal::ctrl_c() => {}
         Some(done) = servers.join_next() => done??,
     }
+    core.shutdown().await;
     Ok(())
 }
