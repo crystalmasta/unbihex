@@ -21,17 +21,27 @@ impl LoginLimiter {
     /// `now - window`; the wait is `oldest_kept + window - now` (at least 1). Drops
     /// failures older than the window while at it.
     pub fn check(&self, key: &str, now: i64) -> Result<(), i64> {
-        todo!()
+        let mut failures = self.failures.lock();
+        if let Some(fail_list) = failures.get_mut(key) {
+            fail_list.retain(|&t| t > now - self.window);
+            if fail_list.len() >= self.max_failures {
+                let oldest = *fail_list.iter().min().unwrap_or(&0);
+                return Err((oldest + self.window - now).max(1));
+            }
+        }
+        Ok(())
     }
 
     /// Records a failure of `key` at `now`.
     pub fn fail(&self, key: &str, now: i64) {
-        todo!()
+        let mut failures = self.failures.lock();
+        failures.entry(key.to_string()).or_default().push(now);
     }
 
     /// Forgets `key` after a successful login.
     pub fn succeed(&self, key: &str) {
-        todo!()
+        let mut failures = self.failures.lock();
+        failures.remove(key);
     }
 }
 

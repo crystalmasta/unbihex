@@ -17,3 +17,6 @@ pub fn admin_router(state: AppState) -> Router {
 pub fn public_router(state: AppState) -> Router {
     Router::new().fallback(|| async { StatusCode::NOT_FOUND }).with_state(state)
 }
+
+#[cfg(test)]
+mod tests;

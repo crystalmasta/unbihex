@@ -5,12 +5,12 @@ pub const MIN_PASSWORD_LEN: usize = 8;
 
 /// bcrypt hash with cost 12 (`bcrypt::hash`).
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
-    todo!()
+    bcrypt::hash(password, 12).map_err(Into::into)
 }
 
 /// Whether `password` matches `hash` (`bcrypt::verify`); false on a malformed hash.
 pub fn verify_password(password: &str, hash: &str) -> bool {
-    todo!()
+    bcrypt::verify(password, hash).unwrap_or(false)
 }
 
 #[cfg(test)]

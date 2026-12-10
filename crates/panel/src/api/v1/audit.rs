@@ -1,5 +1,3 @@
-//! `/api/v1/audit` (owners only).
-
 use axum::extract::{Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -27,5 +25,7 @@ pub struct AuditQuery {
 
 /// `GET /audit`: `db::audit::list` with `Paging { offset, limit }.get()` and filters, as `Page<AuditEntry>`.
 async fn list(State(state): State<AppState>, _: Owner, Query(q): Query<AuditQuery>) -> ApiResult<Json<Page<AuditEntry>>> {
-    todo!()
+    let (offset, limit) = Paging { offset: q.offset, limit: q.limit }.get();
+    let (items, total) = db::audit::list(&state.db, offset, limit, q.admin_id, q.action.as_deref()).await?;
+    Ok(Json(Page { items, total }))
 }
