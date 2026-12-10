@@ -12,28 +12,54 @@ const DAY: i64 = 86_400;
 /// `Limited` when `data_limit` is `Some(l)` and `used_traffic >= l`; else `Expired` when
 /// `expire_at` is `Some(e)` and `e <= now`; else `Active`.
 pub fn computed_status(u: &DbUser, now: i64) -> UserStatus {
-    todo!()
+    match u.status {
+        UserStatus::Disabled | UserStatus::OnHold => u.status,
+        _ if u.data_limit.is_some_and(|l| u.used_traffic >= l) => UserStatus::Limited,
+        _ if u.expire_at.is_some_and(|e| e <= now) => UserStatus::Expired,
+        _ => UserStatus::Active,
+    }
 }
 
 /// Starts an `on_hold` user (first connection, or `on_hold_until` reached): `expire_at =
 /// on_hold_duration.map(|d| now + d)`, both on_hold fields `None`, `status =
 /// computed_status` (as if it were `Active`). Users not `OnHold` are left unchanged.
+#[allow(dead_code)] // used by the jobs (stage 5)
 pub fn start_on_hold(u: &mut DbUser, now: i64) {
-    todo!()
+    if u.status != UserStatus::OnHold {
+        return;
+    }
+    u.expire_at = u.on_hold_duration.map(|d| now + d);
+    u.on_hold_duration = None;
+    u.on_hold_until = None;
+    u.status = UserStatus::Active;
+    u.status = computed_status(u, now);
 }
 
 /// When the traffic of a user last reset at `last` resets next: `NoReset` → `None`; `Day` →
 /// `last + 86400`; `Week` → `last + 7 * 86400`; `Month` / `Year` → the same UTC time 1 / 12
 /// calendar months later (`chrono::DateTime::from_timestamp(last, 0)` then
 /// `checked_add_months(Months::new(n))`, which moves Jan 31 to Feb 28/29), as unix seconds.
+#[allow(dead_code)] // used by the jobs (stage 5)
 pub fn next_reset_at(strategy: ResetStrategy, last: i64) -> Option<i64> {
-    todo!()
+    match strategy {
+        ResetStrategy::NoReset => None,
+        ResetStrategy::Day => Some(last + DAY),
+        ResetStrategy::Week => Some(last + 7 * DAY),
+        ResetStrategy::Month | ResetStrategy::Year => {
+            let months = if strategy == ResetStrategy::Month { 1 } else { 12 };
+            Some(DateTime::from_timestamp(last, 0)?.checked_add_months(Months::new(months))?.timestamp())
+        }
+    }
 }
 
 /// Resets the traffic counter: `used_traffic = 0`, `traffic_reset_at = now`; a `Limited`
 /// user gets `computed_status` (so it becomes `Active` or `Expired`).
 pub fn reset_traffic(u: &mut DbUser, now: i64) {
-    todo!()
+    u.used_traffic = 0;
+    u.traffic_reset_at = now;
+    if u.status == UserStatus::Limited {
+        u.status = computed_status(u, now);
+    }
 }
 
 /// Applies plan `p`:
@@ -46,7 +72,27 @@ pub fn reset_traffic(u: &mut DbUser, now: i64) {
 ///   None`; any other: `expire_at = p.duration_days.map(|d| now + d * 86400)`;
 /// - unless `Disabled` or `OnHold`: `status = computed_status`.
 pub fn apply_plan(u: &mut DbUser, p: &Plan, now: i64, carry_over: bool) {
-    todo!()
+    let remaining = if carry_over && let Some(data_limit) = u.data_limit {
+        (data_limit - u.used_traffic).max(0)
+    } else {
+        0
+    };
+    u.plan_id = Some(p.id);
+    u.data_limit = p.data_limit.map(|l| l + remaining);
+    u.reset_strategy = p.reset_strategy;
+    u.device_limit = p.device_limit;
+    u.ip_limit = p.ip_limit;
+    u.used_traffic = 0;
+    u.traffic_reset_at = now;
+    if u.status == UserStatus::OnHold {
+        u.on_hold_duration = p.duration_days.map(|d| d * DAY);
+        u.expire_at = None;
+    } else {
+        u.expire_at = p.duration_days.map(|d| now + d * DAY);
+    }
+    if u.status != UserStatus::Disabled && u.status != UserStatus::OnHold {
+        u.status = computed_status(u, now);
+    }
 }
 
 /// Extends by `days` (may be negative): an `OnHold` user with `on_hold_duration: Some(d)`
@@ -54,13 +100,32 @@ pub fn apply_plan(u: &mut DbUser, p: &Plan, now: i64, carry_over: bool) {
 /// 86400` (an expired user counts from now), `None` (never expires) stays `None`. Then,
 /// unless `Disabled` or `OnHold`, `status = computed_status`.
 pub fn add_days(u: &mut DbUser, days: i64, now: i64) {
-    todo!()
+    match u.status {
+        UserStatus::OnHold => {
+            if let Some(on_hold_duration) = u.on_hold_duration {
+                u.on_hold_duration = Some(on_hold_duration + days * DAY);
+            }
+        }
+        _ => {
+            if let Some(expire_at) = u.expire_at {
+                u.expire_at = Some(expire_at.max(now) + days * DAY);
+            }
+        }
+    }
+    if u.status != UserStatus::Disabled && u.status != UserStatus::OnHold {
+        u.status = computed_status(u, now);
+    }
 }
 
 /// Adds `bytes` (may be negative) to a `Some` `data_limit`, never below 0; `None` stays
 /// unlimited. Then, unless `Disabled` or `OnHold`, `status = computed_status`.
 pub fn add_traffic(u: &mut DbUser, bytes: i64, now: i64) {
-    todo!()
+    if let Some(data_limit) = &mut u.data_limit {
+        *data_limit = (*data_limit + bytes).max(0);
+    }
+    if u.status != UserStatus::Disabled && u.status != UserStatus::OnHold {
+        u.status = computed_status(u, now);
+    }
 }
 
 #[cfg(test)]

@@ -54,6 +54,7 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    #[allow(dead_code)] // used by the jobs (stage 5)
     pub const ALL: [Protocol; 4] = [Protocol::Vless, Protocol::Vmess, Protocol::Trojan, Protocol::Shadowsocks];
 }
 

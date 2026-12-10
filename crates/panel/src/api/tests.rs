@@ -233,3 +233,239 @@ async fn the_public_listener_hides_the_api() {
     let (status, _) = call(&public, "POST", "/api/v1/auth/login", None, Some(body)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+// Stage 2: users and plans.
+
+#[tokio::test]
+async fn owner_creates_a_user_with_credentials() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, "root", "rootpass1").await;
+
+    let body = json!({
+        "username": "alice",
+        "data_limit": 1000,
+        "expire_at": 4102444800i64
+    });
+    let (status, body) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["data_limit"], 1000);
+    assert_eq!(body["credentials"].as_array().unwrap().len(), 4);
+
+    let (status, _body) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, body) = call(&admin, "GET", "/api/v1/users", Some(&t), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["username"], "alice");
+}
+
+#[tokio::test]
+async fn on_hold_and_disabled_users() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, "root", "rootpass1").await;
+
+    let body = json!({
+        "username": "hold1",
+        "on_hold_duration": 86400
+    });
+    let (status, body) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["status"], "on_hold");
+
+    let body = json!({
+        "username": "off1",
+        "disabled": true
+    });
+    let (status, body) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["status"], "disabled");
+    let off1 = body["id"].as_i64().unwrap();
+
+    let body = json!({
+        "disabled": false
+    });
+    let (status, body) = call(&admin, "PATCH", &format!("/api/v1/users/{off1}"), Some(&t), Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "active");
+
+    let (status, body) = call(&admin, "GET", "/api/v1/users?status=on_hold", Some(&t), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 1);
+}
+
+#[tokio::test]
+async fn plans_apply_and_queue() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, "root", "rootpass1").await;
+
+    let p = call(&admin, "POST", "/api/v1/plans", Some(&t), Some(json!({
+        "name": "month",
+        "data_limit": 5000,
+        "duration_days": 30
+    }))).await.1["id"].as_i64().unwrap();
+    let id = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({
+        "username": "bob",
+        "plan_id": p
+    }))).await.1["id"].as_i64().unwrap();
+    assert_eq!(call(&admin, "GET", &format!("/api/v1/users/{}", id), Some(&t), None).await.1["data_limit"], 5000);
+    assert_eq!(call(&admin, "GET", &format!("/api/v1/users/{}", id), Some(&t), None).await.1["plan_id"], p);
+    assert!(call(&admin, "GET", &format!("/api/v1/users/{}", id), Some(&t), None).await.1["expire_at"].as_i64().unwrap() > crate::now());
+
+    let qid = call(&admin, "POST", &format!("/api/v1/users/{}/plans", id), Some(&t), Some(json!({
+        "plan_id": p,
+        "carry_over": true
+    }))).await.1["id"].as_i64().unwrap();
+    assert_eq!(call(&admin, "GET", &format!("/api/v1/users/{}/plans", id), Some(&t), None).await.1.as_array().unwrap().len(), 1);
+    call(&admin, "DELETE", &format!("/api/v1/users/{}/plans/{}", id, qid), Some(&t), None).await;
+    assert_eq!(call(&admin, "GET", &format!("/api/v1/users/{}/plans", id), Some(&t), None).await.1.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn bulk_create_names_users_in_order() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, OWNER.0, OWNER.1).await;
+
+    let create_body = json!({
+        "prefix":"tg",
+        "start":5,
+        "count":3,
+        "data_limit":10
+    });
+    let create_response = call(&admin, "POST", "/api/v1/users/bulk-create", Some(&t), Some(create_body)).await;
+    assert_eq!(create_response.0, StatusCode::CREATED);
+    let create_body: Value = create_response.1;
+    assert_eq!(create_body[0]["username"], "tg5");
+    assert_eq!(create_body[1]["username"], "tg6");
+    assert_eq!(create_body[2]["username"], "tg7");
+    assert_eq!(create_body[2]["data_limit"], 10);
+
+    let create_body = json!({
+        "prefix":"tg",
+        "start":5,
+        "count":0,
+        "data_limit":10
+    });
+    let create_response = call(&admin, "POST", "/api/v1/users/bulk-create", Some(&t), Some(create_body)).await;
+    assert_eq!(create_response.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn revoke_replaces_credentials() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, OWNER.0, OWNER.1).await;
+    let (status, body) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "carol" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = body["id"].as_i64().unwrap();
+    let old = body["credentials"].clone();
+    let (status, body) = call(&admin, "POST", &format!("/api/v1/users/{id}/revoke"), Some(&t), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(body["credentials"], old);
+    assert_eq!(body["credentials"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn resellers_see_only_their_users_and_quotas() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, OWNER.0, OWNER.1).await;
+    let body = json!({ "username": "res", "password": "respassword", "role": "admin", "max_users": 1, "max_traffic": 1000 });
+    let (status, body) = call(&admin, "POST", "/api/v1/admins", Some(&t), Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let res_id = body["id"].as_i64().unwrap();
+    let r = token(&admin, "res", "respassword").await;
+
+    let (status, body) = call(&admin, "POST", "/api/v1/users", Some(&r), Some(json!({ "username": "res1", "data_limit": 600 }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["owner_id"], res_id);
+    let r1 = body["id"].as_i64().unwrap();
+    let (status, _) = call(&admin, "POST", "/api/v1/users", Some(&r), Some(json!({ "username": "res2", "data_limit": 100 }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "user quota");
+
+    let (status, body) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "owned1" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let o1 = body["id"].as_i64().unwrap();
+
+    let (_, body) = call(&admin, "GET", "/api/v1/users", Some(&r), None).await;
+    assert_eq!(body["total"], 1);
+    let (status, _) = call(&admin, "GET", &format!("/api/v1/users/{o1}"), Some(&r), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&admin, "PATCH", &format!("/api/v1/users/{r1}"), Some(&r), Some(json!({ "data_limit": 2000 }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "traffic quota");
+    let (status, _) = call(&admin, "PATCH", &format!("/api/v1/users/{r1}"), Some(&r), Some(json!({ "data_limit": null }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "unlimited is outside the quota");
+}
+
+#[tokio::test]
+async fn plan_allow_lists_limit_resellers() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, OWNER.0, OWNER.1).await;
+    let mut ids = Vec::new();
+    for name in ["a", "b"] {
+        let (status, body) = call(&admin, "POST", "/api/v1/plans", Some(&t), Some(json!({ "name": name }))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        ids.push(body["id"].as_i64().unwrap());
+    }
+    let (a, b) = (ids[0], ids[1]);
+    let body = json!({ "username": "res", "password": "respassword", "role": "admin" });
+    let (status, body) = call(&admin, "POST", "/api/v1/admins", Some(&t), Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let res_id = body["id"].as_i64().unwrap();
+    let (status, _) = call(&admin, "PUT", &format!("/api/v1/admins/{res_id}/plans"), Some(&t), Some(json!({ "plan_ids": [a] }))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let r = token(&admin, "res", "respassword").await;
+    let (_, body) = call(&admin, "GET", "/api/v1/plans", Some(&r), None).await;
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    let (status, _) = call(&admin, "POST", "/api/v1/users", Some(&r), Some(json!({ "username": "planb1", "plan_id": b }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&admin, "POST", "/api/v1/users", Some(&r), Some(json!({ "username": "plana1", "plan_id": a }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = call(&admin, "POST", "/api/v1/plans", Some(&r), Some(json!({ "name": "c" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn bulk_disable_and_extend() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, OWNER.0, OWNER.1).await;
+    let mut ids = Vec::new();
+    for name in ["user1", "user2"] {
+        let (status, body) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": name, "expire_at": 4102444800i64 }))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        ids.push(body["id"].as_i64().unwrap());
+    }
+    let (u1, u2) = (ids[0], ids[1]);
+    let (status, body) = call(&admin, "POST", "/api/v1/users/bulk", Some(&t), Some(json!({ "ids": [u1, u2, 999], "action": "disable" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["done"], json!([u1, u2]));
+    assert_eq!(body["failed"][0]["id"], 999);
+    assert_eq!(body["failed"][0]["error"], "not_found");
+    let (_, body) = call(&admin, "GET", &format!("/api/v1/users/{u1}"), Some(&t), None).await;
+    assert_eq!(body["status"], "disabled");
+
+    let (_, body) = call(&admin, "POST", "/api/v1/users/bulk", Some(&t), Some(json!({ "ids": [u1], "action": "add_days", "days": 1 }))).await;
+    assert_eq!(body["done"], json!([u1]));
+    let (_, body) = call(&admin, "GET", &format!("/api/v1/users/{u1}"), Some(&t), None).await;
+    assert_eq!(body["expire_at"], 4102444800i64 + 86400);
+}
+
+#[tokio::test]
+async fn reset_traffic_and_delete() {
+    let (admin, _public, _state) = app().await;
+    let t = token(&admin, OWNER.0, OWNER.1).await;
+    let (status, body) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "dave" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = body["id"].as_i64().unwrap();
+    let (status, body) = call(&admin, "POST", &format!("/api/v1/users/{id}/reset"), Some(&t), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["used_traffic"], 0);
+    let (status, _) = call(&admin, "DELETE", &format!("/api/v1/users/{id}"), Some(&t), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&admin, "GET", &format!("/api/v1/users/{id}"), Some(&t), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = call(&admin, "GET", "/api/v1/audit?action=user.*", Some(&t), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 3, "create, reset, delete");
+    assert_eq!(body["items"][0]["action"], "user.delete");
+}
