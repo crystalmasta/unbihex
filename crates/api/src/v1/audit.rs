@@ -16,5 +16,8 @@ pub fn routes() -> Router<Shared> {
 /// `app.audit.list(offset, limit, q.admin_id.map(AdminId), q.action.as_deref()).await?` →
 /// `Page` of `dto::audit_view`.
 async fn list(State(app): State<Shared>, Auth(actor): Auth, Query(q): Query<AuditQuery>) -> ApiResult<Json<Page<AuditView>>> {
-    todo!()
+    actor.owner_only("read the audit log")?;
+    let (items, total) = app.audit.list(q.offset.unwrap_or(0), q.limit.unwrap_or(10), q.admin_id.map(AdminId), q.action.as_deref()).await?;
+    let items = items.iter().map(dto::audit_view).collect();
+    Ok(Json(Page { items, total }))
 }

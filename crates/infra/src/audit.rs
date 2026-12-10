@@ -1,6 +1,6 @@
 //! The audit log on SQLite (written by `write_events`, read here).
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use panel_app::events::Envelope;
 use panel_app::ports::{AuditEntry, AuditLog};

@@ -27,50 +27,74 @@ pub fn routes() -> axum::Router<Shared> {
 /// header (`headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_owned)`);
 /// answers `LoginAnswer { tokens: dto::tokens_view(tokens), admin: dto::admin_view(&admin) }`.
 async fn login(State(app): State<Shared>, ClientIp(ip): ClientIp, headers: HeaderMap, Json(b): Json<LoginBody>) -> ApiResult<Json<LoginAnswer>> {
-    todo!()
+    let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let input = LoginInput {
+        username: b.username,
+        password: b.password,
+        totp: b.totp,
+        ip,
+        user_agent,
+    };
+    let (tokens, admin) = app.login(&input).await?;
+    Ok(Json(LoginAnswer {
+        tokens: dto::tokens_view(tokens),
+        admin: dto::admin_view(&admin),
+    }))
 }
 
 /// `app.refresh(&b.refresh_token)` → `dto::tokens_view`.
 async fn refresh(State(app): State<Shared>, Json(b): Json<RefreshBody>) -> ApiResult<Json<TokensView>> {
-    todo!()
+    let tokens = app.refresh(&b.refresh_token).await?;
+    Ok(Json(dto::tokens_view(tokens)))
 }
 
 /// `app.logout(&actor)`; 204.
 async fn logout(State(app): State<Shared>, Auth(actor): Auth) -> ApiResult<StatusCode> {
-    todo!()
+    app.logout(&actor).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `app.sessions_of(&actor)`, each through `dto::session_view`.
 async fn sessions(State(app): State<Shared>, Auth(actor): Auth) -> ApiResult<Json<Vec<SessionView>>> {
-    todo!()
+    let sessions = app.sessions_of(&actor).await?;
+    let views = sessions.iter().map(dto::session_view).collect();
+    Ok(Json(views))
 }
 
 /// `app.revoke_session(&actor, &id)`; 204.
 async fn revoke_session(State(app): State<Shared>, Auth(actor): Auth, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    todo!()
+    app.revoke_session(&actor, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `app.totp_setup(&actor)` gives `(secret, otpauth_url)`.
 async fn totp_setup(State(app): State<Shared>, Auth(actor): Auth) -> ApiResult<Json<TotpSetupView>> {
-    todo!()
+    let (secret, otpauth_url) = app.totp_setup(&actor).await?;
+    Ok(Json(TotpSetupView {
+        secret,
+        otpauth_url,
+    }))
 }
 
 /// `app.totp_enable(&actor, &b.code)`; 204.
 async fn totp_enable(State(app): State<Shared>, Auth(actor): Auth, Json(b): Json<TotpCodeBody>) -> ApiResult<StatusCode> {
-    todo!()
+    app.totp_enable(&actor, &b.code).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `app.totp_disable(&actor, &b.password, &b.code)`; 204.
 async fn totp_disable(State(app): State<Shared>, Auth(actor): Auth, Json(b): Json<TotpDisableBody>) -> ApiResult<StatusCode> {
-    todo!()
+    app.totp_disable(&actor, &b.password, &b.code).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `dto::admin_view(&actor.admin)`.
 async fn me(Auth(actor): Auth) -> Json<AdminView> {
-    todo!()
+    axum::Json(dto::admin_view(&actor.admin))
 }
 
 /// `app.change_own_password(&actor, &b.current, &b.new)`; 204.
 async fn change_password(State(app): State<Shared>, Auth(actor): Auth, Json(b): Json<PasswordBody>) -> ApiResult<StatusCode> {
-    todo!()
+    app.change_own_password(&actor, &b.current, &b.new).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

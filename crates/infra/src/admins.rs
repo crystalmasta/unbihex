@@ -38,7 +38,7 @@ struct Row {
 fn restore(r: Row) -> Result<Admin> {
     let username = Username::new(&r.username).context("stored admin name")?;
     let role = Role::parse(&r.role).context("stored admin role")?;
-    let max_traffic = r.max_traffic.map(|b| Bytes::new(b)).transpose()?;
+    let max_traffic = r.max_traffic.map(Bytes::new).transpose()?;
     let created_at = UnixTime(r.created_at);
     let updated_at = UnixTime(r.updated_at);
     let password_changed_at = UnixTime(r.password_changed_at);

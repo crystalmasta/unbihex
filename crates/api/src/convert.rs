@@ -4,7 +4,7 @@
 use panel_app::catalog::{NewPlanInput, PlanPatchInput};
 use panel_app::iam::{AdminPatchInput, NewAdminInput, SessionInfo, Tokens};
 use panel_app::ports::{AuditEntry, UserQuery};
-use panel_app::subscribers::{BulkAction, BulkFailure, BulkResult, NewUserInput, UserPatchInput};
+use panel_app::subscribers::{BulkAction, BulkResult, NewUserInput, UserPatchInput};
 use panel_catalog::Plan;
 use panel_iam::Admin;
 use panel_kernel::{AdminId, PlanId};
@@ -161,9 +161,9 @@ pub fn admin_patch(b: AdminPatchBody) -> AdminPatchInput {
         password: b.password,
         role: b.role.map(Into::into),
         disabled: b.disabled,
-        max_users: b.max_users.map(|x| x.map(|y| y)),
-        max_traffic: b.max_traffic.map(|x| x.map(|y| y)),
-        telegram_id: b.telegram_id.map(|x| x.map(|y| y)),
+        max_users: b.max_users,
+        max_traffic: b.max_traffic,
+        telegram_id: b.telegram_id,
     }
 }
 
@@ -183,13 +183,13 @@ pub fn plan_input(b: PlanCreateBody) -> NewPlanInput {
 /// `reset: b.reset_strategy.map(Into::into)`, the rest field by field.
 pub fn plan_patch(b: PlanPatchBody) -> PlanPatchInput {
     PlanPatchInput {
-        name: b.name.map(|n| n),
-        data_limit: b.data_limit.map(|x| x.map(|y| y)),
-        duration_days: b.duration_days.map(|x| x.map(|y| y)),
+        name: b.name,
+        data_limit: b.data_limit,
+        duration_days: b.duration_days,
         reset: b.reset_strategy.map(Into::into),
-        device_limit: b.device_limit.map(|x| x.map(|y| y)),
-        ip_limit: b.ip_limit.map(|x| x.map(|y| y)),
-        note: b.note.map(|x| x.map(|y| y)),
+        device_limit: b.device_limit,
+        ip_limit: b.ip_limit,
+        note: b.note,
     }
 }
 
@@ -216,12 +216,12 @@ pub fn user_input(b: UserCreateBody) -> NewUserInput {
 pub fn user_patch(b: UserPatchBody) -> UserPatchInput {
     UserPatchInput {
         owner: b.owner_id.map(AdminId),
-        data_limit: b.data_limit.map(|x| x.map(|y| y)),
+        data_limit: b.data_limit,
         reset: b.reset_strategy.map(Into::into),
-        expire_at: b.expire_at.map(|x| x.map(|y| y)),
-        device_limit: b.device_limit.map(|x| x.map(|y| y)),
-        ip_limit: b.ip_limit.map(|x| x.map(|y| y)),
-        note: b.note.map(|x| x.map(|y| y)),
+        expire_at: b.expire_at,
+        device_limit: b.device_limit,
+        ip_limit: b.ip_limit,
+        note: b.note,
         disabled: b.disabled,
     }
 }

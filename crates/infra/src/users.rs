@@ -189,21 +189,21 @@ impl UserRepo for SqliteUsers {
         ))
             .bind(s.id.0)
             .bind(s.username.as_str())
-            .bind(s.owner.map_or(Option::<i64>::None, |a| Some(a.0)))
+            .bind(s.owner.map(|a| a.0))
             .bind(s.status.as_str())
-            .bind(s.plan.map_or(Option::<i64>::None, |p| Some(p.0)))
-            .bind(s.data_limit.map_or(Option::<i64>::None, |b| Some(b.get())))
+            .bind(s.plan.map(|p| p.0))
+            .bind(s.data_limit.map(|b| b.get()))
             .bind(s.reset.as_str())
-            .bind(s.expire_at.map_or(Option::<i64>::None, |t| Some(t.secs())))
+            .bind(s.expire_at.map(|t| t.secs()))
             .bind(s.on_hold_duration)
-            .bind(s.on_hold_until.map_or(Option::<i64>::None, |t| Some(t.secs())))
+            .bind(s.on_hold_until.map(|t| t.secs()))
             .bind(s.device_limit)
             .bind(s.ip_limit)
             .bind(s.note.as_deref())
             .bind(s.used.get())
             .bind(s.lifetime.get())
             .bind(s.traffic_reset_at.secs())
-            .bind(s.online_at.map_or(Option::<i64>::None, |t| Some(t.secs())))
+            .bind(s.online_at.map(|t| t.secs()))
             .bind(s.created_at.secs())
             .bind(s.updated_at.secs())
             .execute(&mut *tx)
@@ -273,21 +273,19 @@ impl UserRepo for SqliteUsers {
             "SELECT {COLUMNS} FROM users WHERE (?1 IS NULL OR owner_id = ?1) AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR plan_id = ?3) AND (?4 IS NULL OR username LIKE '%' || ?4 || '%') ORDER BY {} LIMIT ?5 OFFSET ?6",
             order_by(q.sort)
         ))
-        .bind(q.owner.map_or(Option::<i64>::None, |a| Some(a.0)))
-        .bind(q.status.map_or(Option::<&str>::None, |s| Some(s.as_str())))
-        .bind(q.plan.map_or(Option::<i64>::None, |p| Some(p.0)))
+        .bind(q.owner.map(|a| a.0))
+        .bind(q.status.map(|s| s.as_str()))
+        .bind(q.plan.map(|p| p.0))
         .bind(q.search.as_deref())
         .bind(limit)
         .bind(offset)
         .fetch_all(&self.0)
         .await?;
 
-        let total = sqlx::query_scalar::<_, i64>(&format!(
-            "SELECT COUNT(*) FROM users WHERE (?1 IS NULL OR owner_id = ?1) AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR plan_id = ?3) AND (?4 IS NULL OR username LIKE '%' || ?4 || '%')"
-        ))
-        .bind(q.owner.map_or(Option::<i64>::None, |a| Some(a.0)))
-        .bind(q.status.map_or(Option::<&str>::None, |s| Some(s.as_str())))
-        .bind(q.plan.map_or(Option::<i64>::None, |p| Some(p.0)))
+        let total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE (?1 IS NULL OR owner_id = ?1) AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR plan_id = ?3) AND (?4 IS NULL OR username LIKE '%' || ?4 || '%')")
+        .bind(q.owner.map(|a| a.0))
+        .bind(q.status.map(|s| s.as_str()))
+        .bind(q.plan.map(|p| p.0))
         .bind(q.search.as_deref())
         .fetch_one(&self.0)
         .await?;
@@ -303,12 +301,10 @@ impl UserRepo for SqliteUsers {
     /// `SELECT COUNT(*), COALESCE(SUM(data_limit), 0) FROM users WHERE owner_id = ? AND (? IS NULL OR id != ?)`
     /// as `(i64, i64)`, binding `owner.0`, `except.map(|u| u.0)` twice; `QuotaUsage { users, traffic: Bytes::new(sum)? }`.
     async fn quota_usage(&self, owner: AdminId, except: Option<UserId>) -> Result<QuotaUsage> {
-        let (users, sum) = sqlx::query_as::<_, (i64, i64)>(&format!(
-            "SELECT COUNT(*), COALESCE(SUM(data_limit), 0) FROM users WHERE owner_id = ? AND (? IS NULL OR id != ?)"
-        ))
+        let (users, sum) = sqlx::query_as::<_, (i64, i64)>("SELECT COUNT(*), COALESCE(SUM(data_limit), 0) FROM users WHERE owner_id = ? AND (? IS NULL OR id != ?)")
         .bind(owner.0)
-        .bind(except.map_or(Option::<i64>::None, |u| Some(u.0)))
-        .bind(except.map_or(Option::<i64>::None, |u| Some(u.0)))
+        .bind(except.map(|u| u.0))
+        .bind(except.map(|u| u.0))
         .fetch_one(&self.0)
         .await?;
 
