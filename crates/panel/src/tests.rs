@@ -1,7 +1,5 @@
 //! API scenarios over both routers, on an in-memory database.
 
-use std::sync::Arc;
-
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -9,22 +7,17 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::AppState;
+use panel_api::Shared;
 
 /// The owner every test starts with.
 const OWNER: (&str, &str) = ("root", "rootpass1");
 
 /// Admin and public routers over one fresh database with the owner made.
-async fn app() -> (Router, Router, AppState) {
-    let db = crate::db::test_pool().await;
-    crate::service::admins::bootstrap_owner(&db, OWNER.0, OWNER.1, crate::now()).await.unwrap();
-    let state = AppState {
-        db,
-        cfg: Arc::new(crate::config::Config::test()),
-        jwt_secret: Arc::new("test-secret".into()),
-        limiter: Arc::new(crate::auth::ratelimit::LoginLimiter::new(5, 900)),
-    };
-    (super::admin_router(state.clone()), super::public_router(state.clone()), state)
+async fn app() -> (Router, Router, Shared) {
+    let pool = panel_infra::memory().await.unwrap();
+    let app = crate::build(&pool, "test-secret".into(), panel_app::Settings::default());
+    app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
+    (panel_api::admin_router(app.clone()), panel_api::public_router(app.clone()), app)
 }
 
 /// One request; the JSON body of the answer (`Value::Null` when empty).
@@ -197,7 +190,7 @@ async fn totp_is_required_once_enabled() {
     let (status, body) = call(&admin, "POST", "/api/v1/auth/totp/setup", Some(&t), None).await;
     assert_eq!(status, StatusCode::OK);
     let secret = body["secret"].as_str().unwrap().to_owned();
-    let code = crate::auth::totp::code_at(&secret, crate::now()).unwrap();
+    let code = panel_iam::totp::code_at(&secret, panel_kernel::UnixTime(crate::now())).unwrap();
     let (status, _) = call(&admin, "POST", "/api/v1/auth/totp/enable", Some(&t), Some(json!({ "code": code }))).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
@@ -205,7 +198,7 @@ async fn totp_is_required_once_enabled() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "totp_required");
 
-    let code = crate::auth::totp::code_at(&secret, crate::now()).unwrap();
+    let code = panel_iam::totp::code_at(&secret, panel_kernel::UnixTime(crate::now())).unwrap();
     let body = json!({ "username": "root", "password": "rootpass1", "totp": code });
     let (status, _) = call(&admin, "POST", "/api/v1/auth/login", None, Some(body)).await;
     assert_eq!(status, StatusCode::OK);

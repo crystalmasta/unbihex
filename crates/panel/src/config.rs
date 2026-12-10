@@ -46,17 +46,4 @@ impl Config {
             owner: var("OWNER_USERNAME").zip(var("OWNER_PASSWORD")),
         })
     }
-
-    /// Settings for tests: an in-memory database is opened separately.
-    #[cfg(test)]
-    pub fn test() -> Config {
-        Config {
-            admin_listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            public_listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            database_url: String::new(),
-            access_minutes: 15,
-            refresh_days: 30,
-            owner: None,
-        }
-    }
 }

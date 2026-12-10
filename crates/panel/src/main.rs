@@ -1,28 +1,43 @@
-//! unbihex-panel: users, subscriptions and nodes for the Unbihex core (see PLAN.md).
-//! Two listeners: the admin one (API v1, admin UI) and the public one (subscriptions,
-//! client portal), so nothing of the admin side is reachable from the internet.
+//! unbihex-panel: users, subscriptions and nodes for the Unbihex core (see PLAN.md and
+//! docs/ARCHITECTURE.md). This crate is the composition root: it reads the settings, builds the
+//! app from the infrastructure adapters and runs the two listeners — the admin one (API v1)
+//! and the public one (subscriptions, client portal), so nothing of the admin side is
+//! reachable from the internet.
 
-mod api;
-mod auth;
 mod config;
-mod db;
-mod error;
-mod models;
-mod service;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
 use clap::{Parser, ValueEnum};
+use panel_app::limiter::LoginLimiter;
+use panel_app::{App, Settings};
+use panel_infra::{BcryptHasher, JwtTokens, OsRandom, Repos, SystemClock};
+use sqlx::SqlitePool;
 
-/// What every request handler shares.
-#[derive(Clone)]
-pub struct AppState {
-    pub db: sqlx::SqlitePool,
-    pub cfg: Arc<config::Config>,
-    /// HS256 key of access tokens (setting `jwt_secret`, made once).
-    pub jwt_secret: Arc<String>,
-    /// Failed logins per IP and user name.
-    pub limiter: Arc<auth::ratelimit::LoginLimiter>,
+/// Unix seconds now.
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// The app on a database: SQLite repositories, bcrypt, HS256 tokens with `jwt_secret`, the
+/// system clock and the OS random source; 5 failed logins per 15 minutes.
+pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings) -> Arc<App> {
+    let r = Repos::new(pool);
+    Arc::new(App {
+        admins: r.admins,
+        sessions: r.sessions,
+        plans: r.plans,
+        users: r.users,
+        audit: r.audit,
+        hasher: Arc::new(BcryptHasher),
+        tokens: Arc::new(JwtTokens::new(jwt_secret)),
+        clock: Arc::new(SystemClock),
+        random: Arc::new(OsRandom),
+        limiter: LoginLimiter::new(5, 15 * 60),
+        settings,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -43,11 +58,6 @@ struct Args {
     role: Role,
 }
 
-/// Unix seconds now.
-pub fn now() -> i64 {
-    chrono::Utc::now().timestamp()
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
@@ -58,29 +68,26 @@ async fn main() -> anyhow::Result<()> {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
     let args = Args::parse();
-    let cfg = Arc::new(config::Config::from_env()?);
-    let db = db::open(&cfg.database_url).await?;
-    let state = AppState {
-        jwt_secret: Arc::new(db::settings::jwt_secret(&db).await?),
-        db,
-        cfg: cfg.clone(),
-        limiter: Arc::new(auth::ratelimit::LoginLimiter::new(5, 15 * 60)),
-    };
+    let cfg = config::Config::from_env()?;
+    let pool = panel_infra::open(&cfg.database_url).await?;
+    let settings = Settings { access_minutes: cfg.access_minutes, refresh_days: cfg.refresh_days, ..Settings::default() };
+    let app = build(&pool, panel_infra::jwt_secret(&pool).await?, settings);
     if let Some((user, pass)) = &cfg.owner {
-        service::admins::bootstrap_owner(&state.db, user, pass, now()).await?;
+        app.bootstrap_owner(user, pass).await.map_err(|e| anyhow::anyhow!("owner {user}: {}", e.message))?;
     }
+
     let mut servers = tokio::task::JoinSet::new();
     if args.role != Role::Public {
         let l = tokio::net::TcpListener::bind(cfg.admin_listen).await?;
         tracing::info!("admin API on http://{}", cfg.admin_listen);
-        let app = api::admin_router(state.clone());
-        servers.spawn(async move { axum::serve(l, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await });
+        let router = panel_api::admin_router(app.clone());
+        servers.spawn(async move { axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await });
     }
     if args.role != Role::Admin {
         let l = tokio::net::TcpListener::bind(cfg.public_listen).await?;
         tracing::info!("public listener on http://{}", cfg.public_listen);
-        let app = api::public_router(state.clone());
-        servers.spawn(async move { axum::serve(l, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await });
+        let router = panel_api::public_router(app.clone());
+        servers.spawn(async move { axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await });
     }
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
