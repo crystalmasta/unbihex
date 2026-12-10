@@ -41,7 +41,34 @@ struct Row {
 /// `serde_json::from_str::<Vec<String>>(&text)?`; `"tls"` → `Security::Tls(Tls { certificate_file, key_file })`
 /// the same way; anything else → `bail!("stored security {other}")`.
 fn restore(r: Row) -> Result<Inbound> {
-    todo!()
+    let id = InboundId(r.id);
+    let tag = r.tag;
+    let listen = r.listen;
+    let port = u16::try_from(r.port).context("stored port")?;
+    let security = match r.security.as_str() {
+        "reality" => Security::Reality(Reality {
+            dest: r.reality_dest.context("stored reality dest")?,
+            server_names: serde_json::from_str::<Vec<String>>(&r.reality_server_names.unwrap_or_default()).context("stored reality server names")?,
+            private_key: r.reality_private_key.context("stored reality private key")?,
+            public_key: r.reality_public_key.context("stored reality public key")?,
+            short_ids: serde_json::from_str::<Vec<String>>(&r.reality_short_ids.unwrap_or_default()).context("stored reality short ids")?,
+        }),
+        "tls" => Security::Tls(Tls {
+            certificate_file: r.tls_certificate_file.context("stored tls certificate file")?,
+            key_file: r.tls_key_file.context("stored tls key file")?,
+        }),
+        other => bail!("stored security {}", other),
+    };
+    let spec = InboundSpec {
+        tag,
+        listen,
+        port,
+        security,
+        enabled: r.enabled,
+    };
+    let created_at = UnixTime(r.created_at);
+    let updated_at = UnixTime(r.updated_at);
+    Ok(Inbound::restore(InboundState { id, spec, created_at, updated_at }))
 }
 
 /// The ten security columns of a spec, in `COLUMNS` order from `reality_dest` to `tls_key_file`
@@ -51,7 +78,28 @@ fn restore(r: Row) -> Result<Inbound> {
 type SecurityColumns = (&'static str, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
 
 fn security_columns(s: &Security) -> Result<SecurityColumns> {
-    todo!()
+    match s {
+        Security::Reality(r) => Ok((
+            "reality",
+            Some(r.dest.clone()),
+            Some(serde_json::to_string(&r.server_names)?),
+            Some(r.private_key.clone()),
+            Some(r.public_key.clone()),
+            Some(serde_json::to_string(&r.short_ids)?),
+            None,
+            None,
+        )),
+        Security::Tls(t) => Ok((
+            "tls",
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(t.certificate_file.clone()),
+            Some(t.key_file.clone()),
+        )),
+    }
 }
 
 #[async_trait]
@@ -63,17 +111,26 @@ impl InboundRepo for SqliteInbounds {
     /// `SELECT {COLUMNS} FROM inbounds WHERE id = ?`, `fetch_optional`, then
     /// `row.map(restore).transpose()`.
     async fn get(&self, id: InboundId) -> Result<Option<Inbound>> {
-        todo!()
+        let row = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM inbounds WHERE id = ?")).bind(id.0)
+            .fetch_optional(&self.0)
+            .await?;
+        row.map(restore).transpose()
     }
 
     /// `... WHERE tag = ?`.
     async fn by_tag(&self, tag: &str) -> Result<Option<Inbound>> {
-        todo!()
+        let row = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM inbounds WHERE tag = ?")).bind(tag)
+            .fetch_optional(&self.0)
+            .await?;
+        row.map(restore).transpose()
     }
 
     /// `... ORDER BY id`, every row through `restore` (`.collect::<Result<Vec<_>>>()`).
     async fn list(&self) -> Result<Vec<Inbound>> {
-        todo!()
+        let rows = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM inbounds ORDER BY id"))
+            .fetch_all(&self.0)
+            .await?;
+        rows.into_iter().map(restore).collect()
     }
 
     /// In one transaction (`let mut tx = self.0.begin().await?;`):
@@ -83,11 +140,45 @@ impl InboundRepo for SqliteInbounds {
     /// `security_columns(&s.spec.security)?` in order, `s.spec.enabled`, `s.created_at.secs()`,
     /// `s.updated_at.secs()`; `.execute(&mut *tx)`; then `write_events(&mut tx, events).await?; tx.commit().await?;`.
     async fn save(&self, inbound: &Inbound, events: &[Envelope]) -> Result<()> {
-        todo!()
+        let s = inbound.state();
+        let (security, dest, names, private_key, public_key, short_ids, cert, key) = security_columns(&s.spec.security)?;
+        let mut tx = self.0.begin().await?;
+        sqlx::query(&format!(
+            "INSERT INTO inbounds ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
+             tag = excluded.tag, listen = excluded.listen, port = excluded.port, security = excluded.security, \
+             reality_dest = excluded.reality_dest, reality_server_names = excluded.reality_server_names, \
+             reality_private_key = excluded.reality_private_key, reality_public_key = excluded.reality_public_key, \
+             reality_short_ids = excluded.reality_short_ids, tls_certificate_file = excluded.tls_certificate_file, \
+             tls_key_file = excluded.tls_key_file, enabled = excluded.enabled, updated_at = excluded.updated_at"
+        ))
+        .bind(s.id.0)
+        .bind(&s.spec.tag)
+        .bind(&s.spec.listen)
+        .bind(i64::from(s.spec.port))
+        .bind(security)
+        .bind(dest)
+        .bind(names)
+        .bind(private_key)
+        .bind(public_key)
+        .bind(short_ids)
+        .bind(cert)
+        .bind(key)
+        .bind(s.spec.enabled)
+        .bind(s.created_at.secs())
+        .bind(s.updated_at.secs())
+        .execute(&mut *tx)
+        .await?;
+        write_events(&mut tx, events).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// `DELETE FROM inbounds WHERE id = ?` (hosts go by cascade) and `write_events` in one transaction.
     async fn delete(&self, id: InboundId, events: &[Envelope]) -> Result<()> {
-        todo!()
+        let mut tx = self.0.begin().await?;
+        sqlx::query("DELETE FROM inbounds WHERE id = ?").bind(id.0).execute(&mut *tx).await?;
+        write_events(&mut tx, events).await?;
+        tx.commit().await?;
+        Ok(())
     }
 }
