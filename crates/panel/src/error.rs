@@ -36,6 +36,10 @@ impl ApiError {
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
     }
+    /// 500 `internal`; its body carries `ref`, the request id to find the cause in the log.
+    pub fn internal() -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error")
+    }
     pub fn too_many(retry_after: i64) -> Self {
         ApiError { retry_after: Some(retry_after), ..Self::new(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts", "Too many failed attempts, try later") }
     }
@@ -43,7 +47,10 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = serde_json::json!({ "error": self.code, "message": self.message });
+        let mut body = serde_json::json!({ "error": self.code, "message": self.message });
+        if self.status.is_server_error() {
+            body["ref"] = crate::api::observe::request_id().into();
+        }
         let mut resp = (self.status, Json(body)).into_response();
         if self.status == StatusCode::UNAUTHORIZED {
             resp.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
@@ -57,14 +64,14 @@ impl IntoResponse for ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
-        tracing::error!("database: {e}");
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error")
+        tracing::error!(error = %e, "database");
+        Self::internal()
     }
 }
 
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
-        tracing::error!("{e:#}");
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error")
+        tracing::error!(error = format!("{e:#}"), "internal");
+        Self::internal()
     }
 }
