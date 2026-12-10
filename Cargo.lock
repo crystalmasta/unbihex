@@ -1157,6 +1157,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "panel-catalog"
+version = "0.1.0"
+dependencies = [
+ "panel-kernel",
+ "thiserror",
+]
+
+[[package]]
+name = "panel-iam"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "hmac",
+ "panel-kernel",
+ "sha1",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "panel-kernel"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "panel-subscribers"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "panel-kernel",
+ "thiserror",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

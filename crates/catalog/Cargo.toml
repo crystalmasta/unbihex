@@ -1,0 +1,12 @@
+[package]
+name = "panel-catalog"
+description = "Catalog context of the Unbihex panel: plans and the plans each reseller may use"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+panel-kernel = { path = "../kernel" }
+thiserror = "2"

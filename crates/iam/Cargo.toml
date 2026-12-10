@@ -1,0 +1,16 @@
+[package]
+name = "panel-iam"
+description = "Identity and access context of the Unbihex panel: admins, roles, sessions, TOTP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+data-encoding = "2"
+hmac = "0.12"
+panel-kernel = { path = "../kernel" }
+sha1 = "0.10"
+sha2 = "0.10"
+thiserror = "2"
