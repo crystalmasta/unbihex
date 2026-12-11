@@ -106,6 +106,123 @@ enum Command {
         /// Path of Marzban's `db.sqlite3`.
         path: String,
     },
+    /// Admins, from the server's shell (passwords from ADMIN_PASSWORD or asked for).
+    Admin {
+        #[command(subcommand)]
+        cmd: AdminCmd,
+    },
+    /// Prints a user's subscription links.
+    UserLinks { username: String },
+    /// A consistent copy of the database into a new file (safe while the panel runs).
+    Backup { path: std::path::PathBuf },
+}
+
+#[derive(clap::Subcommand)]
+enum AdminCmd {
+    /// A new admin (a reseller; `--owner` for an owner).
+    Create {
+        username: String,
+        #[arg(long)]
+        owner: bool,
+    },
+    /// A new password; the admin's sessions end.
+    Passwd { username: String },
+    /// Two-factor login off (a lost phone).
+    Reset2fa { username: String },
+    Disable { username: String },
+    Enable { username: String },
+    List,
+}
+
+/// `ADMIN_PASSWORD`, or asked for on the terminal without echo.
+fn password() -> anyhow::Result<String> {
+    if let Ok(p) = std::env::var("ADMIN_PASSWORD") {
+        return Ok(p);
+    }
+    let p = rpassword::prompt_password("Password: ")?;
+    let again = rpassword::prompt_password("Again: ")?;
+    if p != again {
+        anyhow::bail!("the passwords differ");
+    }
+    Ok(p)
+}
+
+/// Runs a command of the command line; the core is not used.
+async fn run_command(app: &App, pool: &SqlitePool, cmd: &Command) -> anyhow::Result<()> {
+    let e = |e: panel_app::AppError| anyhow::anyhow!("{}", e.message);
+    match cmd {
+        Command::ImportMarzban { path } => {
+            let dump = panel_infra::read_marzban(path).await?;
+            let report = app.import_marzban(&dump, None).await.map_err(e)?;
+            println!("imported: {} admins, {} plans, {} users", report.admins, report.plans, report.users);
+            for (name, why) in &report.skipped {
+                println!("skipped {name}: {why}");
+            }
+        }
+        Command::Admin { cmd } => match cmd {
+            AdminCmd::Create { username, owner } => {
+                app.cli_create_admin(username, &password()?, *owner).await.map_err(e)?;
+                println!("admin {username} created");
+            }
+            AdminCmd::Passwd { username } => {
+                app.cli_set_password(username, &password()?).await.map_err(e)?;
+                println!("password of {username} changed, its sessions ended");
+            }
+            AdminCmd::Reset2fa { username } => {
+                let was = app.cli_reset_totp(username).await.map_err(e)?;
+                println!("{}", if was { "two-factor login is off" } else { "two-factor login was off already" });
+            }
+            AdminCmd::Disable { username } => {
+                app.cli_set_disabled(username, true).await.map_err(e)?;
+                println!("{username} disabled");
+            }
+            AdminCmd::Enable { username } => {
+                app.cli_set_disabled(username, false).await.map_err(e)?;
+                println!("{username} enabled");
+            }
+            AdminCmd::List => {
+                for a in app.cli_admins().await.map_err(e)? {
+                    let s = a.state();
+                    println!("{}\t{}\t{}{}", s.username, s.role.as_str(), if s.disabled { "disabled" } else { "active" }, if s.totp_enabled { "\t2fa" } else { "" });
+                }
+            }
+        },
+        Command::UserLinks { username } => {
+            for l in app.cli_user_links(username).await.map_err(e)? {
+                println!("{l}");
+            }
+        }
+        Command::Backup { path } => {
+            panel_infra::backup_to(pool, path).await?;
+            println!("backup written to {}", path.display());
+        }
+    }
+    Ok(())
+}
+
+/// Automatic backups into `dir` every `hours`, keeping the newest `keep`.
+async fn backups(pool: SqlitePool, dir: std::path::PathBuf, hours: u64, keep: usize, alerts: Arc<App>) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(hours.max(1) * 3600));
+    loop {
+        tick.tick().await;
+        let r = async {
+            std::fs::create_dir_all(&dir)?;
+            let name = chrono::Utc::now().format("panel-%Y%m%d-%H%M%S.sqlite3").to_string();
+            panel_infra::backup_to(&pool, &dir.join(&name)).await?;
+            let removed = panel_infra::prune_backups(&dir, keep)?;
+            tracing::info!(file = name, removed, "backup done");
+            anyhow::Ok(())
+        }
+        .await;
+        match r {
+            Ok(()) => {
+                alerts.alerts.clear("backup", "Backups work again").await;
+            }
+            Err(err) => {
+                alerts.alerts.raise("backup", &format!("Backup failed: {err:#}")).await;
+            }
+        }
+    }
 }
 
 #[tokio::main]
@@ -125,6 +242,7 @@ async fn main() -> anyhow::Result<()> {
         refresh_days: cfg.refresh_days,
         telegram_bot_token: cfg.telegram_bot_token.clone(),
         local_core: cfg.local_core,
+        metrics_token: cfg.metrics_token.clone(),
         ..Settings::default()
     };
     let core = Arc::new(panel_core_local::LocalCore::start().await?);
@@ -136,15 +254,13 @@ async fn main() -> anyhow::Result<()> {
     if let Some((user, pass)) = &cfg.owner {
         app.bootstrap_owner(user, pass).await.map_err(|e| anyhow::anyhow!("owner {user}: {}", e.message))?;
     }
-    if let Some(Command::ImportMarzban { path }) = &args.command {
-        let dump = panel_infra::read_marzban(path).await?;
-        let report = app.import_marzban(&dump, None).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
-        println!("imported: {} admins, {} plans, {} users", report.admins, report.plans, report.users);
-        for (name, why) in &report.skipped {
-            println!("skipped {name}: {why}");
-        }
+    if let Some(cmd) = &args.command {
+        let r = run_command(&app, &pool, cmd).await;
         core.shutdown().await;
-        return Ok(());
+        return r;
+    }
+    if let Some(dir) = cfg.backup_dir.clone() {
+        tokio::spawn(backups(pool.clone(), dir, cfg.backup_every_hours, cfg.backup_keep, app.clone()));
     }
     // The core starts from the whole desired state; the jobs keep it there.
     if let Err(e) = app.sync_core().await {

@@ -484,8 +484,15 @@ mod core_e2e {
 
     use super::*;
 
+    /// A free port outside the ephemeral range, so no other test's listener (they all bind
+    /// port 0) takes it over after the inbound on it stops.
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        loop {
+            let port = 20_000 + (rand_suffix() % 20_000) as u16;
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                return port;
+            }
+        }
     }
 
     /// Echoes every TCP connection back.
@@ -1318,4 +1325,64 @@ async fn the_web_interfaces_are_served_with_a_strict_policy() {
     assert_eq!(get(public.clone(), "/portal/assets/portal.js").await.0, StatusCode::OK);
     assert_eq!(get(public.clone(), "/").await.0, StatusCode::NOT_FOUND, "no admin UI on the public listener");
     assert_eq!(get(public, "/ui/js/main.js").await.0, StatusCode::NOT_FOUND);
+}
+
+/// Stage 10: Prometheus metrics behind an optional token, and the command line's admin rescue.
+mod ops {
+    use super::*;
+
+    #[tokio::test]
+    async fn metrics_count_users_and_requests() {
+        let (admin, _, app) = app().await;
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "mia" }))).await;
+        call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "max", "disabled": true }))).await;
+        let resp = admin.clone().oneshot(Request::builder().uri("/metrics").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let text = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(text.contains("unbihex_users{status=\"active\"} 1\n"), "{text}");
+        assert!(text.contains("unbihex_users{status=\"disabled\"} 1\n"));
+        assert!(text.contains("# TYPE unbihex_http_requests_total counter"));
+        let _ = app;
+    }
+
+    #[tokio::test]
+    async fn metrics_ask_for_the_token_when_set() {
+        let pool = panel_infra::memory().await.unwrap();
+        let core = std::sync::Arc::new(panel_core_local::LocalCore::start().await.unwrap());
+        let settings = panel_app::Settings { metrics_token: Some("m3trics".into()), ..Default::default() };
+        let app = crate::build(&pool, "test-secret".into(), settings, core, Vec::new()).await.unwrap();
+        let admin = panel_api::admin_router(app);
+        let get = |auth: Option<&'static str>| {
+            let admin = admin.clone();
+            async move {
+                let mut req = Request::builder().uri("/metrics");
+                if let Some(a) = auth {
+                    req = req.header("authorization", a);
+                }
+                admin.oneshot(req.body(Body::empty()).unwrap()).await.unwrap().status()
+            }
+        };
+        assert_eq!(get(None).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(get(Some("Bearer wrong")).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(get(Some("Bearer m3trics")).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_command_line_rescues_admins() {
+        let (admin, _, app) = app().await;
+        app.cli_create_admin("helper", "helperpass1", false).await.unwrap();
+        assert!(app.cli_create_admin("helper", "helperpass1", false).await.is_err());
+        token(&admin, "helper", "helperpass1").await;
+        app.cli_set_password("helper", "newpass123").await.unwrap();
+        let (s, _) = call(&admin, "POST", "/api/v1/auth/login", None, Some(json!({ "username": "helper", "password": "helperpass1" }))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        token(&admin, "helper", "newpass123").await;
+        assert!(!app.cli_reset_totp("helper").await.unwrap(), "was off");
+        assert!(app.cli_set_disabled(OWNER.0, true).await.is_err(), "the last owner stays");
+        app.cli_set_disabled("helper", true).await.unwrap();
+        let (s, _) = call(&admin, "POST", "/api/v1/auth/login", None, Some(json!({ "username": "helper", "password": "newpass123" }))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert_eq!(app.cli_admins().await.unwrap().len(), 2);
+    }
 }

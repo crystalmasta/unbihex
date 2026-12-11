@@ -167,6 +167,37 @@ pub async fn jwt_secret(pool: &SqlitePool) -> anyhow::Result<String> {
     Ok(serde_json::from_str(&stored)?)
 }
 
+/// A consistent copy of the whole database at `path` (`VACUUM INTO`), safe while the panel
+/// runs. The file must not exist yet. It holds every secret of the panel: keep it like the
+/// database itself.
+pub async fn backup_to(pool: &SqlitePool, path: &std::path::Path) -> anyhow::Result<()> {
+    if path.exists() {
+        anyhow::bail!("{} exists", path.display());
+    }
+    let p = path.to_str().context("backup path is not UTF-8")?;
+    sqlx::query("VACUUM INTO ?").bind(p).execute(pool).await.with_context(|| format!("backup to {p}"))?;
+    // An in-memory database "succeeds" without writing anything: never report that as a backup.
+    if !path.exists() {
+        anyhow::bail!("the backup {p} was not written");
+    }
+    Ok(())
+}
+
+/// Keeps the newest `keep` files named `panel-*.sqlite3` in `dir`; returns how many were removed.
+pub fn prune_backups(dir: &std::path::Path, keep: usize) -> anyhow::Result<usize> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("panel-") && n.ends_with(".sqlite3")))
+        .collect();
+    files.sort();
+    let extra = files.len().saturating_sub(keep);
+    for f in &files[..extra] {
+        std::fs::remove_file(f)?;
+    }
+    Ok(extra)
+}
+
 /// The panel's certificate for nodes: setting `node_client` (`{cert, key}` in base64 DER),
 /// made once. Its fingerprint goes into `NODE_PANEL_CERT_SHA256` of every node.
 pub async fn node_identity(pool: &SqlitePool) -> anyhow::Result<panel_node_proto::tls::Identity> {
@@ -275,6 +306,26 @@ mod tests {
         assert_eq!(t.verify(&tok, UnixTime(159)), Some(c));
         assert_eq!(t.verify(&tok, UnixTime(160)), None);
         assert_eq!(JwtTokens::new("other".into()).verify(&tok, UnixTime(100)), None);
+    }
+
+    #[tokio::test]
+    async fn backups_copy_the_database_and_old_ones_go() {
+        let dir = std::env::temp_dir().join(format!("panel-backup-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = open(&format!("sqlite://{}?mode=rwc", dir.join("live.db").display())).await.unwrap();
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('probe', '1')").execute(&pool).await.unwrap();
+        let first = dir.join("panel-20270101-000000.sqlite3");
+        backup_to(&pool, &first).await.unwrap();
+        assert!(first.exists(), "{} {:?}", first.display(), std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>());
+        assert!(backup_to(&pool, &first).await.is_err(), "never overwritten");
+        let bytes = std::fs::read(&first).unwrap();
+        assert!(bytes.starts_with(b"SQLite format 3\0"), "a whole database");
+        assert!(bytes.windows(5).any(|w| w == b"probe"), "with the data");
+        backup_to(&pool, &dir.join("panel-20270102-000000.sqlite3")).await.unwrap();
+        backup_to(&pool, &dir.join("panel-20270103-000000.sqlite3")).await.unwrap();
+        assert_eq!(prune_backups(&dir, 2).unwrap(), 1);
+        assert!(!first.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

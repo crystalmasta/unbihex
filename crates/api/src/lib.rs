@@ -7,6 +7,7 @@ mod access_convert;
 pub mod compat;
 mod convert;
 pub mod dto;
+mod metrics;
 mod net_convert;
 mod public;
 pub mod ratelimit;
@@ -115,7 +116,7 @@ pub fn admin_router(app: Shared) -> Router {
 
 /// The admin listener; `marzban_compat` adds the Marzban API under `/api` (see [`compat`]).
 pub fn admin_router_with(app: Shared, marzban_compat: bool) -> Router {
-    let mut r = Router::new().nest("/api/v1", v1::routes()).merge(ui::admin_routes());
+    let mut r = Router::new().nest("/api/v1", v1::routes()).merge(ui::admin_routes()).merge(metrics::routes());
     if marzban_compat {
         r = r.nest("/api", compat::routes());
     }

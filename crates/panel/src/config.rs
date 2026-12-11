@@ -28,6 +28,14 @@ pub struct Config {
     pub local_core: bool,
     /// `MARZBAN_COMPAT_API=true`: the Marzban API under `/api` on the admin listener.
     pub marzban_compat: bool,
+    /// `METRICS_TOKEN`: `/metrics` asks for it as a bearer token; unset: no token.
+    pub metrics_token: Option<String>,
+    /// `BACKUP_DIR`: automatic backups go there (`panel-YYYYMMDD-HHMMSS.sqlite3`); unset: none.
+    pub backup_dir: Option<std::path::PathBuf>,
+    /// `BACKUP_EVERY_HOURS`, 24 by default.
+    pub backup_every_hours: u64,
+    /// `BACKUP_KEEP`, the newest 7 by default.
+    pub backup_keep: usize,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -60,6 +68,10 @@ impl Config {
             public_trust_proxy: parsed("PUBLIC_TRUST_PROXY", false)?,
             local_core: parsed("PANEL_LOCAL_CORE", true)?,
             marzban_compat: parsed("MARZBAN_COMPAT_API", false)?,
+            metrics_token: var("METRICS_TOKEN"),
+            backup_dir: var("BACKUP_DIR").map(std::path::PathBuf::from),
+            backup_every_hours: parsed("BACKUP_EVERY_HOURS", 24)?,
+            backup_keep: parsed("BACKUP_KEEP", 7)?,
         })
     }
 }
