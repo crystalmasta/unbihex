@@ -31,6 +31,8 @@ pub struct UserSpec {
     pub flow: String,
     /// Distinct source addresses allowed at once; `None`: no limit.
     pub max_ips: Option<u32>,
+    /// Trojan password; `None`: the user cannot use Trojan inbounds.
+    pub trojan: Option<String>,
 }
 
 /// Traffic of one user since the batch before.
@@ -70,6 +72,8 @@ pub(crate) struct Entry {
     pub(crate) spec: UserSpec,
     pub(crate) uuid: [u8; 16],
     pub(crate) vision: bool,
+    /// hex(SHA-224(Trojan password)), as clients send it.
+    pub(crate) trojan: Option<[u8; 56]>,
     up: AtomicU64,
     down: AtomicU64,
     /// Cancelled when the user is kicked or removed; connections watch it.
@@ -78,13 +82,17 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    fn new(spec: UserSpec) -> Result<Entry> {
+    pub(crate) fn new(spec: UserSpec) -> Result<Entry> {
         let uuid = uuid::Uuid::parse_str(&spec.id).map_err(|_| Error::config(format!("user {}: invalid id", spec.key)))?;
         if !(spec.flow.is_empty() || spec.flow == FLOW_VISION || spec.flow == "xtls-rprx-vision-udp443") {
             return Err(Error::config(format!("user {}: flow {:?}", spec.key, spec.flow)));
         }
+        if spec.trojan.as_deref() == Some("") {
+            return Err(Error::config(format!("user {}: empty trojan password", spec.key)));
+        }
         Ok(Entry {
             vision: !spec.flow.is_empty(),
+            trojan: spec.trojan.as_deref().map(crate::outbound::trojan::password_hash),
             uuid: *uuid.as_bytes(),
             spec,
             up: AtomicU64::new(0),
@@ -178,7 +186,7 @@ impl UserRegistry {
         let old = self.table.load_full();
         let by_key: HashMap<&str, &Arc<Entry>> = old.iter().map(|e| (e.spec.key.as_str(), e)).collect();
         let mut next = Vec::with_capacity(specs.len());
-        let (mut keys, mut ids) = (HashMap::new(), HashMap::new());
+        let (mut keys, mut ids, mut trojans) = (HashMap::new(), HashMap::new(), HashMap::new());
         for spec in specs {
             let entry = match by_key.get(spec.key.as_str()) {
                 Some(e) if e.spec == *spec => (*e).clone(),
@@ -189,6 +197,11 @@ impl UserRegistry {
             }
             if ids.insert(entry.uuid, ()).is_some() {
                 return Err(Error::config(format!("user {}: id used by another user", spec.key)));
+            }
+            if let Some(h) = entry.trojan
+                && trojans.insert(h, ()).is_some()
+            {
+                return Err(Error::config(format!("user {}: trojan password used by another user", spec.key)));
             }
             next.push(entry);
         }
@@ -335,7 +348,7 @@ mod tests {
     const B: &str = "0a1b2c3d-4e5f-4061-8273-8495a6b7c8d9";
 
     fn spec(key: &str, id: &str) -> UserSpec {
-        UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None }
+        UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None }
     }
 
     fn entry(r: &UserRegistry, key: &str) -> Arc<Entry> {

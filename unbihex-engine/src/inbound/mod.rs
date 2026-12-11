@@ -12,6 +12,8 @@ pub mod socks;
 mod socks_udp;
 pub mod tun;
 #[cfg(feature = "server")]
+mod trojan;
+#[cfg(feature = "server")]
 pub mod users;
 #[cfg(feature = "server")]
 pub mod vless;

@@ -1486,3 +1486,11 @@ The programmatic interface of `Instance` with the `server` feature (`inbound/use
 - **Inbounds** `add_inbound(VlessInboundConfig)` starts a VLESS inbound without touching the others (its config users
   join the shared table; a tag in use is an error); `remove_inbound(tag)` closes the listener and its connections;
   `inbound_tags()`. Inbounds of the config at start are tracked the same way.
+- **Trojan** (`inbound/trojan.rs`): `"protocol": "trojan"` in `VlessInboundConfig` — the same listener, TLS or REALITY,
+  user table, traffic counting, address limit and kicks, another request: `hex(SHA-224(password)) | CRLF | cmd | atyp |
+  addr | port | CRLF`. The password is `UserSpec::trojan` (users without one cannot use Trojan; one password, one user);
+  the hash is compared with every entry without stopping early. Commands: CONNECT (1) and UDP (3); a UDP connection
+  may send packets to many destinations (`atyp | addr | port | len(be16) | CRLF | payload`), each destination is a
+  flow of its own through the dispatcher, and replies name where they came from. Trojan has no response header;
+  Trojan mux (0x7f) is not supported. Trojan users come only from the table (not from the config). Everything after
+  the request header counts, UDP framing included.

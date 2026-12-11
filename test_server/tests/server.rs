@@ -354,7 +354,7 @@ async fn mux_of_a_vision_user_carries_udp_only() {
 const LIVE_USER: &str = "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9";
 
 fn live_spec(key: &str, id: &str) -> UserSpec {
-    UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None }
+    UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -437,5 +437,103 @@ async fn inbounds_come_and_go_while_others_run() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(second.connect_tcp(&session(echo)).await.is_err(), "nobody listens any more");
     echo_through(&client(&s, PLAIN_USER, false), echo, 100).await;
+    s.instance.shutdown().await;
+}
+
+/// A Trojan client by hand: TLS with the test certificate, then the request header.
+async fn trojan_conn(s: &Server, port: u16, password: &str, cmd: u8, target: &unbihex_engine::address::TargetAddr) -> unbihex_engine::Result<impl AsyncReadExt + AsyncWriteExt + Unpin + use<>> {
+    use unbihex_engine::outbound::trojan::{encode_request, password_hash};
+    let tls_cfg = TlsConfig {
+        enabled: true,
+        sni: Some("vless.test".into()),
+        alpn: vec![],
+        pinned_sha256: vec![],
+        allow_insecure: false,
+        trusted_sha256: Vec::new(),
+        fingerprint: None,
+    };
+    let tls = TlsClient::with_extra_roots(&tls_cfg, "vless.test", vec![s.cert.clone()]).unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    let mut stream = tls.connect(tcp).await?;
+    stream.write_all(&encode_request(&password_hash(password), cmd, target)?).await?;
+    Ok(stream)
+}
+
+/// Trojan inbound (stage 11 of the panel): the live users' passwords, TCP and UDP to two
+/// destinations over one connection, traffic per user, refusals and kicks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trojan_users_reach_tcp_and_udp() {
+    use unbihex_engine::address::TargetAddr;
+    use unbihex_engine::outbound::trojan::{CMD_TCP, CMD_UDP, decode_udp, encode_udp};
+
+    let s = server().await;
+    let (echo, u1, u2) = (tcp_echo().await, udp_echo().await, udp_echo().await);
+    let port = free_port();
+    let cfg: VlessInboundConfig = serde_json::from_value(serde_json::json!({
+        "tag": "trojan-in", "protocol": "trojan", "listen": format!("127.0.0.1:{port}"),
+        "tls": {"certificate_file": s.files.0, "key_file": s.files.1}
+    }))
+    .unwrap();
+    s.instance.add_inbound(cfg).await.unwrap();
+    let users = s.instance.users();
+    users.upsert(UserSpec { trojan: Some("tr-pass-1".into()), ..live_spec("tro", "11111111-2222-4333-8444-555555555555") }).unwrap();
+    assert!(users.upsert(UserSpec { trojan: Some("tr-pass-1".into()), ..live_spec("dup", "21111111-2222-4333-8444-555555555555") }).is_err(), "one password, one user");
+    users.take_traffic();
+
+    // TCP.
+    let mut t = trojan_conn(&s, port, "tr-pass-1", CMD_TCP, &TargetAddr::from(echo)).await.unwrap();
+    t.write_all(&[5u8; 1000]).await.unwrap();
+    t.flush().await.unwrap();
+    let mut back = vec![0u8; 1000];
+    tokio::time::timeout(Duration::from_secs(10), t.read_exact(&mut back)).await.unwrap().unwrap();
+    assert_eq!(back, vec![5u8; 1000]);
+
+    // UDP: one connection, two destinations; replies name where they came from.
+    let first = TargetAddr::from(u1);
+    let mut u = trojan_conn(&s, port, "tr-pass-1", CMD_UDP, &first).await.unwrap();
+    let mut out = Vec::new();
+    encode_udp(&first, b"one", &mut out).unwrap();
+    encode_udp(&TargetAddr::from(u2), b"two!", &mut out).unwrap();
+    u.write_all(&out).await.unwrap();
+    u.flush().await.unwrap();
+    let mut buf = bytes::BytesMut::new();
+    let mut got = Vec::new();
+    while got.len() < 2 {
+        while let Some((from, data)) = decode_udp(&mut buf).unwrap() {
+            got.push((from, data.to_vec()));
+        }
+        if got.len() < 2 {
+            let mut chunk = [0u8; 2048];
+            let n = tokio::time::timeout(Duration::from_secs(10), u.read(&mut chunk)).await.unwrap().unwrap();
+            assert!(n > 0, "closed early");
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+    got.sort_by_key(|(_, d)| d.len());
+    assert_eq!(got, vec![(TargetAddr::from(u1), b"one".to_vec()), (TargetAddr::from(u2), b"two!".to_vec())]);
+
+    // Traffic of the payload, both ways.
+    let mut sums = (0u64, 0u64);
+    for _ in 0..50 {
+        for i in users.take_traffic().items.into_iter().filter(|i| i.key == "tro") {
+            sums.0 += i.up;
+            sums.1 += i.down;
+        }
+        if sums.0 >= 1000 + 7 && sums.1 >= 1000 + 7 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(sums.0 >= 1007 && sums.1 >= 1007, "{sums:?}");
+
+    // A wrong password gets nothing; a removed user's connection ends.
+    let mut bad = trojan_conn(&s, port, "wrong", CMD_TCP, &TargetAddr::from(echo)).await.unwrap();
+    let _ = bad.write_all(b"x").await;
+    let mut one = [0u8; 1];
+    let r = tokio::time::timeout(Duration::from_secs(5), bad.read(&mut one)).await.expect("no answer");
+    assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
+    assert!(users.remove("tro"));
+    let r = tokio::time::timeout(Duration::from_secs(5), t.read(&mut one)).await.expect("still open");
+    assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
     s.instance.shutdown().await;
 }

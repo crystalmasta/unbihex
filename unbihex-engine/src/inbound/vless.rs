@@ -28,7 +28,7 @@ use super::mux::{self, MuxContext};
 use super::reality::{Handshake, RealityServer};
 use super::users::{Counted, Entry, UserRegistry, UserSpec};
 use crate::address::{Address, TargetAddr, normalize_domain};
-use crate::config::{FLOW_VISION, ServerTlsConfig, VlessInboundConfig};
+use crate::config::{FLOW_VISION, ServerProtocol, ServerTlsConfig, VlessInboundConfig};
 use crate::dispatcher::Dispatcher;
 use crate::error::{Error, Result};
 use crate::net::PendingOut;
@@ -52,6 +52,7 @@ enum Security {
 /// A configured VLESS server, ready to serve its listener.
 pub struct VlessServer {
     tag: String,
+    protocol: ServerProtocol,
     /// Shared by every VLESS inbound and changed while connections run (`users.rs`).
     users: Arc<UserRegistry>,
     security: Security,
@@ -75,7 +76,7 @@ pub async fn bind(cfg: &VlessInboundConfig, users: Arc<UserRegistry>) -> Result<
     };
     for u in &cfg.users {
         let key = if u.email.is_empty() { u.id.expose().to_owned() } else { u.email.clone() };
-        let spec = UserSpec { key, id: u.id.expose().to_owned(), flow: u.flow.clone(), max_ips: None };
+        let spec = UserSpec { key, id: u.id.expose().to_owned(), flow: u.flow.clone(), max_ips: None, trojan: None };
         users.upsert(spec).map_err(|e| Error::config(format!("vless inbound {}: {e}", cfg.tag)))?;
     }
     let listener = TcpListener::bind(cfg.listen).await.map_err(|e| {
@@ -88,6 +89,7 @@ pub async fn bind(cfg: &VlessInboundConfig, users: Arc<UserRegistry>) -> Result<
         listener,
         VlessServer {
             tag: cfg.tag.clone(),
+            protocol: cfg.protocol,
             users,
             security,
         },
@@ -188,6 +190,10 @@ pub async fn serve(
                         let ctx = MuxContext { dispatcher: d, source: peer, inbound_tag: server.tag.clone(), allow_tcp };
                         mux::serve(stream, ctx).await;
                     }
+                    UserConn::TrojanUdp(stream) => {
+                        let ctx = super::trojan::UdpContext { dispatcher: d, source: peer, inbound_tag: server.tag.clone() };
+                        super::trojan::serve_udp(stream, ctx).await;
+                    }
                 }
             };
             tokio::select! {
@@ -211,6 +217,8 @@ enum UserConn {
     Udp(Box<dyn PacketStream>, Session),
     /// The Mux.Cool stream and whether it may carry TCP sessions.
     Mux(BoxStream, bool),
+    /// A Trojan connection of UDP packets, each naming its destination.
+    TrojanUdp(BoxStream),
 }
 
 /// TLS handshake and VLESS request, checked against the user's flow as Xray does.
@@ -228,6 +236,9 @@ async fn accept(
         },
     };
     let users = server.users.snapshot();
+    if server.protocol == ServerProtocol::Trojan {
+        return accept_trojan(server, tls, peer, &users).await;
+    }
     let req = read_request(&mut tls, &users).await?;
     let user = users[req.user].clone();
     if req.vision && !user.vision {
@@ -286,6 +297,23 @@ async fn accept(
                 UserConn::Tcp(stream, session(Network::Tcp))
             }
         }
+    };
+    Ok(Accepted::User(conn, user))
+}
+
+/// The Trojan request after the handshake; Trojan has no response header.
+async fn accept_trojan(server: &VlessServer, mut tls: TlsRecordStream, peer: SocketAddr, users: &[Arc<Entry>]) -> Result<Accepted> {
+    let req = super::trojan::read_request(&mut tls, users).await?;
+    let user = users[req.user].clone();
+    tls.set_bulk();
+    let stream: BoxStream = Box::new(Counted::new(tls, user.clone()));
+    let conn = if req.command == super::trojan::CMD_CONNECT {
+        tracing::debug!("trojan {peer}: {} -> {}", user.spec.key, req.target);
+        let sess = Session { network: Network::Tcp, source: Some(peer), target: req.target, inbound_tag: server.tag.clone(), sniffed: None };
+        UserConn::Tcp(stream, sess)
+    } else {
+        tracing::debug!("trojan {peer}: {} -> udp", user.spec.key);
+        UserConn::TrojanUdp(stream)
     };
     Ok(Accepted::User(conn, user))
 }
@@ -487,7 +515,7 @@ mod tests {
 
     fn users() -> Vec<Arc<Entry>> {
         let r = UserRegistry::new();
-        let spec = |key: &str, id: &str, flow: &str| UserSpec { key: key.into(), id: id.into(), flow: flow.into(), max_ips: None };
+        let spec = |key: &str, id: &str, flow: &str| UserSpec { key: key.into(), id: id.into(), flow: flow.into(), max_ips: None, trojan: None };
         r.replace(&[
             spec("a", "01010101-0101-0101-0101-010101010101", ""),
             spec("b", "02020202-0202-0202-0202-020202020202", FLOW_VISION),

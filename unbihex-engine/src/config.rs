@@ -102,12 +102,28 @@ impl InboundConfig {
 }
 
 /// VLESS server settings.
+/// What a server inbound speaks after TLS or REALITY.
+#[cfg(feature = "server")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerProtocol {
+    /// VLESS (TLS or REALITY, Vision, UDP, Mux.Cool).
+    #[default]
+    Vless,
+    /// Trojan (TCP and UDP). Users come only from the live table (`UserSpec::trojan`).
+    Trojan,
+}
+
+/// A server inbound (SPEC §16): a listener with TLS or REALITY speaking VLESS or Trojan.
 #[cfg(feature = "server")]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VlessInboundConfig {
     /// Inbound tag.
     pub tag: String,
+    /// `vless` (default) or `trojan`: the same listener, security and users.
+    #[serde(default)]
+    pub protocol: ServerProtocol,
     /// Address to listen on.
     pub listen: SocketAddr,
     /// Who may connect from the start; more come and go through `Instance::users`.
