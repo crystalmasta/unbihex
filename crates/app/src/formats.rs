@@ -47,6 +47,8 @@ pub enum Format {
     Links,
     SingBox,
     Clash,
+    /// An array of whole Xray client configs, one per server (Happ, v2rayN, the Unbihex client).
+    Xray,
 }
 
 /// `?format=` wins (`links`, `singbox`, `clash`); else the User-Agent, lowercased: it contains
@@ -57,6 +59,7 @@ pub fn pick_format(query: Option<&str>, user_agent: &str) -> Format {
         Some("links") => return Format::Links,
         Some("singbox") => return Format::SingBox,
         Some("clash") => return Format::Clash,
+        Some("xray") | Some("json") => return Format::Xray,
         _ => {}
     }
     let ua = user_agent.to_lowercase();
@@ -65,6 +68,8 @@ pub fn pick_format(query: Option<&str>, user_agent: &str) -> Format {
         Format::SingBox
     } else if has(&["clash", "mihomo", "stash", "verge"]) {
         Format::Clash
+    } else if has(&["happ/"]) {
+        Format::Xray
     } else {
         Format::Links
     }
@@ -266,6 +271,60 @@ pub fn clash_body(entries: &[ShareEntry]) -> String {
     out
 }
 
+/// The Xray outbound of an entry (tag `proxy`): VLESS (`vnext`, with `flow`) or Trojan
+/// (`servers`), over TCP with REALITY (`realitySettings`) or TLS (`tlsSettings`).
+pub fn xray_outbound(e: &ShareEntry) -> Value {
+    let settings = match &e.trojan {
+        Some(password) => json!({ "servers": [{ "address": e.address, "port": e.port, "password": password }] }),
+        None => json!({ "vnext": [{ "address": e.address, "port": e.port, "users": [{ "id": e.uuid, "encryption": "none", "flow": e.flow }] }] }),
+    };
+    let fingerprint = e.security.fingerprint().unwrap_or("chrome");
+    let stream = match &e.security {
+        EntrySecurity::Reality { sni, public_key, short_id, .. } => json!({
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": { "serverName": sni, "fingerprint": fingerprint, "publicKey": public_key, "shortId": short_id },
+        }),
+        EntrySecurity::Tls { sni, .. } => json!({
+            "network": "tcp",
+            "security": "tls",
+            "tlsSettings": { "serverName": sni, "fingerprint": fingerprint },
+        }),
+    };
+    json!({
+        "tag": "proxy",
+        "protocol": if e.trojan.is_some() { "trojan" } else { "vless" },
+        "settings": settings,
+        "streamSettings": stream,
+    })
+}
+
+/// A whole Xray client config for one server: local SOCKS (10808) and HTTP (10809) inbounds,
+/// the server as `proxy`, `direct` and `block`, private addresses direct.
+pub fn xray_config(e: &ShareEntry) -> Value {
+    json!({
+        "remarks": e.remark,
+        "log": { "loglevel": "warning" },
+        "inbounds": [
+            { "tag": "socks", "listen": "127.0.0.1", "port": 10808, "protocol": "socks", "settings": { "udp": true },
+              "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] } },
+            { "tag": "http", "listen": "127.0.0.1", "port": 10809, "protocol": "http" },
+        ],
+        "outbounds": [
+            xray_outbound(e),
+            { "tag": "direct", "protocol": "freedom" },
+            { "tag": "block", "protocol": "blackhole" },
+        ],
+        "routing": { "domainStrategy": "AsIs", "rules": [{ "type": "field", "ip": ["geoip:private"], "outboundTag": "direct" }] },
+    })
+}
+
+/// Every [`xray_config`] in a JSON array, pretty-printed.
+pub fn xray_body(entries: &[ShareEntry]) -> String {
+    let all: Vec<Value> = entries.iter().map(xray_config).collect();
+    serde_json::to_string_pretty(&all).unwrap_or_default()
+}
+
 /// What a remark template may say about the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemarkVars {
@@ -436,5 +495,19 @@ mod tests {
         let c = clash_proxy(&t);
         assert_eq!((c["type"].as_str(), c["sni"].as_str(), c["password"].as_str()), (Some("trojan"), Some("vpn.example.com"), Some("pw")));
         assert!(c.get("reality-opts").is_none());
+    }
+
+    #[test]
+    fn xray_configs_per_server() {
+        assert_eq!(pick_format(Some("xray"), ""), Format::Xray);
+        assert_eq!(pick_format(None, "Happ/1.6.0"), Format::Xray);
+        let v: Value = serde_json::from_str(&xray_body(&[reality(), ShareEntry { trojan: Some("pw".into()), ..tls() }])).unwrap();
+        let first = &v[0]["outbounds"][0];
+        assert_eq!((v[0]["remarks"].as_str(), first["protocol"].as_str()), (Some("NL alice"), Some("vless")));
+        assert_eq!(first["settings"]["vnext"][0]["users"][0]["flow"], "xtls-rprx-vision");
+        assert_eq!(first["streamSettings"]["realitySettings"]["publicKey"], "PUBKEY");
+        let second = &v[1]["outbounds"][0];
+        assert_eq!((second["protocol"].as_str(), second["settings"]["servers"][0]["password"].as_str()), (Some("trojan"), Some("pw")));
+        assert_eq!(second["streamSettings"]["tlsSettings"]["serverName"], "vpn.example.com");
     }
 }

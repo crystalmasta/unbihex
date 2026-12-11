@@ -200,6 +200,7 @@ impl App {
             Format::Links => (formats::links_body(&entries), "text/plain; charset=utf-8"),
             Format::SingBox => (formats::singbox_body(&entries), "application/json; charset=utf-8"),
             Format::Clash => (formats::clash_body(&entries), "text/yaml; charset=utf-8"),
+            Format::Xray => (formats::xray_body(&entries), "application/json; charset=utf-8"),
         };
         let s = user.state();
         let mut headers = vec![
