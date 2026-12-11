@@ -10,6 +10,8 @@
 //! - `GET /v1/online` → [`Vec<WireOnline>`].
 //! - `GET /v1/info` → [`NodeInfo`].
 
+pub mod tls;
+
 use panel_network::{InboundSpec, Reality, Security, Tls};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
