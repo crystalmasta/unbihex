@@ -1293,3 +1293,29 @@ mod marzban {
         assert_eq!(call(&plain, "GET", "/api/admin", Some(&t), None).await.0, StatusCode::NOT_FOUND);
     }
 }
+
+/// Stage 9: the web interfaces come from their own listeners with a strict CSP.
+#[tokio::test]
+async fn the_web_interfaces_are_served_with_a_strict_policy() {
+    let (admin, public, _) = app().await;
+    let get = |app: Router, uri: &'static str| async move {
+        let resp = app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+        let status = resp.status();
+        let csp = resp.headers().get("content-security-policy").map(|v| v.to_str().unwrap().to_owned());
+        let ct = resp.headers().get("content-type").map(|v| v.to_str().unwrap().to_owned());
+        (status, csp, ct)
+    };
+    let (s, csp, ct) = get(admin.clone(), "/").await;
+    assert_eq!((s, ct.as_deref()), (StatusCode::OK, Some("text/html; charset=utf-8")));
+    assert!(csp.unwrap().contains("script-src 'self';"));
+    assert_eq!(get(admin.clone(), "/ui/js/pages/users.js").await.0, StatusCode::OK);
+    assert_eq!(get(admin.clone(), "/ui/js/../../secret").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(admin.clone(), "/portal/").await.0, StatusCode::NOT_FOUND, "no portal on the admin listener");
+
+    let (s, csp, _) = get(public.clone(), "/portal/").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(csp.unwrap().contains("https://oauth.telegram.org"));
+    assert_eq!(get(public.clone(), "/portal/assets/portal.js").await.0, StatusCode::OK);
+    assert_eq!(get(public.clone(), "/").await.0, StatusCode::NOT_FOUND, "no admin UI on the public listener");
+    assert_eq!(get(public, "/ui/js/main.js").await.0, StatusCode::NOT_FOUND);
+}

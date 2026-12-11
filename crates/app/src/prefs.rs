@@ -28,6 +28,8 @@ pub struct PanelSettings {
     pub portal_link_login: bool,
     /// Users log into the portal with Telegram (needs the bot token and the users' `telegram_id`).
     pub portal_telegram_login: bool,
+    /// The bot's name without `@`, for the Telegram Login Widget of the portal.
+    pub telegram_bot_username: Option<String>,
     /// Remind users at these percents of their traffic used (1–99).
     pub remind_usage_percent: Vec<i64>,
     /// Remind users this many days before they expire (1–365).
@@ -52,6 +54,7 @@ impl Default for PanelSettings {
             announcements: Vec::new(),
             portal_link_login: true,
             portal_telegram_login: false,
+            telegram_bot_username: None,
             remind_usage_percent: vec![80, 95],
             remind_days_left: vec![3, 1],
             notify_admin_events: ["user.created", "user.deleted", "user.status_changed", "user.reminded", "iam.refresh_reused"]
@@ -84,6 +87,11 @@ impl PanelSettings {
         let bad = |v: &[i64], range: std::ops::RangeInclusive<i64>| v.len() > 5 || v.iter().any(|x| !range.contains(x));
         if bad(&self.remind_usage_percent, 1..=99) || bad(&self.remind_days_left, 1..=365) {
             return Err(AppError::invalid("Reminders: at most 5 each, percents 1 to 99, days 1 to 365"));
+        }
+        if let Some(b) = &self.telegram_bot_username
+            && !((5..=32).contains(&b.len()) && b.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            return Err(AppError::invalid("telegram_bot_username: 5 to 32 letters, digits or _"));
         }
         let kind_ok = |k: &String| (1..=64).contains(&k.len()) && k.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == '.');
         if self.notify_admin_events.len() > 40 || !self.notify_admin_events.iter().all(kind_ok) {

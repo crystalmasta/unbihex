@@ -671,6 +671,8 @@ pub struct PortalInfoView {
     pub announcements: Vec<String>,
     pub link_login: bool,
     pub telegram_login: bool,
+    /// The bot of the Telegram Login Widget.
+    pub telegram_bot: Option<String>,
 }
 
 /// `?days=` of usage history; default 30.

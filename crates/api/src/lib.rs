@@ -10,6 +10,7 @@ pub mod dto;
 mod net_convert;
 mod public;
 pub mod ratelimit;
+mod ui;
 pub mod observe;
 mod v1;
 
@@ -114,7 +115,7 @@ pub fn admin_router(app: Shared) -> Router {
 
 /// The admin listener; `marzban_compat` adds the Marzban API under `/api` (see [`compat`]).
 pub fn admin_router_with(app: Shared, marzban_compat: bool) -> Router {
-    let mut r = Router::new().nest("/api/v1", v1::routes());
+    let mut r = Router::new().nest("/api/v1", v1::routes()).merge(ui::admin_routes());
     if marzban_compat {
         r = r.nest("/api", compat::routes());
     }
@@ -126,7 +127,7 @@ pub fn admin_router_with(app: Shared, marzban_compat: bool) -> Router {
 /// Anything else is a bare 404 that says nothing about what runs here.
 pub fn public_router(app: Shared, per_minute: u32, trust_proxy: bool) -> Router {
     let limits = ratelimit::RateLimit::new(per_minute, trust_proxy);
-    let routes = public::routes().fallback(|| async { StatusCode::NOT_FOUND }).with_state(app);
+    let routes = public::routes().merge(ui::portal_routes()).fallback(|| async { StatusCode::NOT_FOUND }).with_state(app);
     observe::layer(routes.layer(axum::middleware::from_fn(move |req, next| ratelimit::limit(limits.clone(), req, next))))
 }
 
