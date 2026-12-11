@@ -1,6 +1,6 @@
 //! Subscription links, devices and portal sessions on SQLite.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use panel_app::ports::AccessRepo;
 use panel_kernel::{UnixTime, UserId};
@@ -49,18 +49,50 @@ struct PortalRow {
 
 /// Field by field: ids `UserId(..)`, times `UnixTime(..)` (`Option`s with `.map(UnixTime)`).
 fn subscription(r: SubRow) -> Subscription {
-    todo!()
+    Subscription {
+        id: r.id,
+        user: UserId(r.user_id),
+        token: r.token,
+        created_at: UnixTime(r.created_at),
+        revoked_at: r.revoked_at.map(UnixTime),
+        last_used_at: r.last_used_at.map(UnixTime),
+        last_user_agent: r.last_user_agent,
+    }
 }
 
 /// `Device { id, user: UserId(..), info: DeviceInfo { hwid, os, os_version, model, app_version, user_agent, ip }, first_seen, last_seen }`.
 fn device(r: DeviceRow) -> Device {
-    todo!()
+    Device {
+        id: r.id,
+        user: UserId(r.user_id),
+        info: DeviceInfo {
+            hwid: r.hwid,
+            os: r.os,
+            os_version: r.os_version,
+            model: r.model,
+            app_version: r.app_version,
+            user_agent: r.user_agent,
+            ip: r.ip,
+        },
+        first_seen: UnixTime(r.first_seen),
+        last_seen: UnixTime(r.last_seen),
+    }
 }
 
 /// Field by field, like [`subscription`].
 fn portal(r: PortalRow) -> PortalSession {
-    todo!()
+    PortalSession {
+        id: r.id,
+        user: UserId(r.user_id),
+        secret_hash: r.secret_hash,
+        created_at: UnixTime(r.created_at),
+        expires_at: UnixTime(r.expires_at),
+        revoked_at: r.revoked_at.map(UnixTime),
+    }
 }
+
+const SUB_COLUMNS: &str = "id, user_id, token, created_at, revoked_at, last_used_at, last_user_agent";
+const DEVICE_COLUMNS: &str = "id, user_id, hwid, os, os_version, model, app_version, user_agent, ip, first_seen, last_seen";
 
 #[async_trait]
 impl AccessRepo for SqliteAccess {
@@ -68,52 +100,104 @@ impl AccessRepo for SqliteAccess {
         next_id(&self.0, "subscriptions").await
     }
 
-    /// `SELECT id, user_id, token, created_at, revoked_at, last_used_at, last_user_agent FROM subscriptions
-    /// WHERE user_id = ? ORDER BY id DESC`, each through `subscription`.
     async fn subscriptions(&self, user: UserId) -> Result<Vec<Subscription>> {
-        todo!()
+        let rows = sqlx::query_as::<_, SubRow>(&format!("SELECT {SUB_COLUMNS} FROM subscriptions WHERE user_id = ? ORDER BY id DESC"))
+            .bind(user.0)
+            .fetch_all(&self.0)
+            .await?;
+        Ok(rows.into_iter().map(subscription).collect())
     }
 
-    /// The same columns `WHERE token = ?`, `fetch_optional`, `.map(subscription)`.
     async fn subscription_by_token(&self, token: &str) -> Result<Option<Subscription>> {
-        todo!()
+        let row = sqlx::query_as::<_, SubRow>(&format!("SELECT {SUB_COLUMNS} FROM subscriptions WHERE token = ?")).bind(token).fetch_optional(&self.0).await?;
+        Ok(row.map(subscription))
     }
 
-    /// `INSERT INTO subscriptions (id, user_id, token, created_at, revoked_at, last_used_at, last_user_agent)
-    /// VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET revoked_at = excluded.revoked_at,
-    /// last_used_at = excluded.last_used_at, last_user_agent = excluded.last_user_agent`; times with
-    /// `.secs()` (`Option`s with `.map(|t| t.secs())`).
     async fn save_subscription(&self, s: &Subscription) -> Result<()> {
-        todo!()
+        sqlx::query(&format!(
+            "INSERT INTO subscriptions ({SUB_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
+             revoked_at = excluded.revoked_at, last_used_at = excluded.last_used_at, last_user_agent = excluded.last_user_agent"
+        ))
+        .bind(s.id)
+        .bind(s.user.0)
+        .bind(&s.token)
+        .bind(s.created_at.secs())
+        .bind(s.revoked_at.map(|t| t.secs()))
+        .bind(s.last_used_at.map(|t| t.secs()))
+        .bind(&s.last_user_agent)
+        .execute(&self.0)
+        .await?;
+        Ok(())
     }
 
-    /// `SELECT id, user_id, hwid, os, os_version, model, app_version, user_agent, ip, first_seen, last_seen
-    /// FROM devices WHERE user_id = ? ORDER BY id`, each through `device`.
     async fn devices(&self, user: UserId) -> Result<Vec<Device>> {
-        todo!()
+        let rows = sqlx::query_as::<_, DeviceRow>(&format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE user_id = ? ORDER BY id"))
+            .bind(user.0)
+            .fetch_all(&self.0)
+            .await?;
+        Ok(rows.into_iter().map(device).collect())
     }
 
-    /// `d.id == 0`: `let id = next_id(&self.0, "devices").await?;` and `INSERT INTO devices (id, user_id,
-    /// hwid, os, os_version, model, app_version, user_agent, ip, first_seen, last_seen) VALUES
-    /// (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`; otherwise `UPDATE devices SET os = ?, os_version = ?, model = ?,
-    /// app_version = ?, user_agent = ?, ip = ?, last_seen = ? WHERE id = ?` with `id = d.id`. Returns `id`.
     async fn save_device(&self, d: &Device) -> Result<i64> {
-        todo!()
+        let i = &d.info;
+        if d.id == 0 {
+            let id = next_id(&self.0, "devices").await?;
+            sqlx::query(&format!("INSERT INTO devices ({DEVICE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+                .bind(id)
+                .bind(d.user.0)
+                .bind(&i.hwid)
+                .bind(&i.os)
+                .bind(&i.os_version)
+                .bind(&i.model)
+                .bind(&i.app_version)
+                .bind(&i.user_agent)
+                .bind(&i.ip)
+                .bind(d.first_seen.secs())
+                .bind(d.last_seen.secs())
+                .execute(&self.0)
+                .await?;
+            return Ok(id);
+        }
+        sqlx::query("UPDATE devices SET os = ?, os_version = ?, model = ?, app_version = ?, user_agent = ?, ip = ?, last_seen = ? WHERE id = ?")
+            .bind(&i.os)
+            .bind(&i.os_version)
+            .bind(&i.model)
+            .bind(&i.app_version)
+            .bind(&i.user_agent)
+            .bind(&i.ip)
+            .bind(d.last_seen.secs())
+            .bind(d.id)
+            .execute(&self.0)
+            .await?;
+        Ok(d.id)
     }
 
-    /// `DELETE FROM devices WHERE id = ? AND user_id = ?`; `rows_affected() > 0`.
     async fn delete_device(&self, user: UserId, id: i64) -> Result<bool> {
-        todo!()
+        let r = sqlx::query("DELETE FROM devices WHERE id = ? AND user_id = ?").bind(id).bind(user.0).execute(&self.0).await?;
+        Ok(r.rows_affected() > 0)
     }
 
-    /// `SELECT id, user_id, secret_hash, created_at, expires_at, revoked_at FROM portal_sessions WHERE id = ?`.
     async fn portal_session(&self, id: &str) -> Result<Option<PortalSession>> {
-        todo!()
+        let row = sqlx::query_as::<_, PortalRow>("SELECT id, user_id, secret_hash, created_at, expires_at, revoked_at FROM portal_sessions WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.0)
+            .await?;
+        Ok(row.map(portal))
     }
 
-    /// `INSERT INTO portal_sessions (id, user_id, secret_hash, created_at, expires_at, revoked_at) VALUES
-    /// (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET revoked_at = excluded.revoked_at`.
     async fn save_portal_session(&self, s: &PortalSession) -> Result<()> {
-        todo!()
+        sqlx::query(
+            "INSERT INTO portal_sessions (id, user_id, secret_hash, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET revoked_at = excluded.revoked_at",
+        )
+        .bind(&s.id)
+        .bind(s.user.0)
+        .bind(&s.secret_hash)
+        .bind(s.created_at.secs())
+        .bind(s.expires_at.secs())
+        .bind(s.revoked_at.map(|t| t.secs()))
+        .execute(&self.0)
+        .await?;
+        Ok(())
     }
 }
