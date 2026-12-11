@@ -5,6 +5,7 @@
 mod access;
 mod admins;
 mod audit;
+mod deliveries;
 mod hosts;
 mod inbounds;
 mod keys;
@@ -12,8 +13,10 @@ mod outbox;
 mod plans;
 mod sessions;
 mod settings;
+mod sender;
 mod usage;
 mod users;
+mod webhooks;
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -31,6 +34,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 pub use access::SqliteAccess;
 pub use admins::SqliteAdmins;
 pub use audit::SqliteAudit;
+pub use deliveries::SqliteDeliveries;
 pub use hosts::SqliteHosts;
 pub use inbounds::SqliteInbounds;
 pub use keys::{TelegramAlerts, X25519Keys};
@@ -38,8 +42,10 @@ pub use outbox::SqliteOutbox;
 pub use plans::SqlitePlans;
 pub use sessions::SqliteSessions;
 pub use settings::SqliteSettings;
+pub use sender::HttpSender;
 pub use usage::SqliteUsage;
 pub use users::SqliteUsers;
+pub use webhooks::SqliteWebhooks;
 
 /// Opens (creating when missing) and migrates the database.
 pub async fn open(url: &str) -> anyhow::Result<SqlitePool> {
@@ -71,6 +77,8 @@ pub struct Repos {
     pub access: Arc<SqliteAccess>,
     pub settings: Arc<SqliteSettings>,
     pub usage: Arc<SqliteUsage>,
+    pub webhooks: Arc<SqliteWebhooks>,
+    pub deliveries: Arc<SqliteDeliveries>,
 }
 
 impl Repos {
@@ -87,6 +95,8 @@ impl Repos {
             access: Arc::new(SqliteAccess(pool.clone())),
             settings: Arc::new(SqliteSettings(pool.clone())),
             usage: Arc::new(SqliteUsage(pool.clone())),
+            webhooks: Arc::new(SqliteWebhooks(pool.clone())),
+            deliveries: Arc::new(SqliteDeliveries(pool.clone())),
         }
     }
 }

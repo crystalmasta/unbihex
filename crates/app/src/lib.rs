@@ -12,6 +12,7 @@ pub mod iam;
 pub mod limiter;
 pub mod network;
 pub mod notices;
+pub mod notify;
 pub mod portal;
 pub mod prefs;
 pub mod subscription;
@@ -30,7 +31,7 @@ pub use events::{DomainEvent, Envelope};
 
 use crate::alerts::Alerts;
 use crate::limiter::LoginLimiter;
-use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UsageRepo, UserRepo};
+use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UsageRepo, UserRepo, WebhookRepo, DeliveryRepo, Sender};
 
 /// Lifetimes of tokens and other knobs.
 #[derive(Clone, Debug)]
@@ -70,6 +71,10 @@ pub struct App {
     pub access: Arc<dyn AccessRepo>,
     /// Daily traffic history.
     pub usage: Arc<dyn UsageRepo>,
+    pub webhooks: Arc<dyn WebhookRepo>,
+    pub deliveries: Arc<dyn DeliveryRepo>,
+    /// HTTP and the panel's Telegram bot, for notifications.
+    pub sender: Arc<dyn Sender>,
     /// Panel settings (`prefs::PanelSettings`).
     pub prefs: Arc<dyn SettingsRepo>,
     pub alerts: Alerts,

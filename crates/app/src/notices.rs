@@ -41,7 +41,55 @@ pub struct NoticeFacts {
 
 /// The text for `audience` in `lang`, or `None` when that audience is not told about it.
 pub fn notice_text(lang: Lang, audience: Audience, f: &NoticeFacts) -> Option<String> {
-    todo!()
+    let n = &f.username;
+    let to = f.to.as_deref().unwrap_or("");
+    let from = f.from.as_deref().unwrap_or("");
+    let t = f.threshold.unwrap_or(0);
+    let days = f.days.unwrap_or(0);
+    let left = &f.data_left;
+    let date = &f.expire_date;
+    let ru = lang == Lang::Ru;
+    let text = match (audience, f.kind.as_str()) {
+        (Audience::Admin, "user.created") => if ru { format!("👤 Новый пользователь {n}") } else { format!("👤 New user {n}") },
+        (Audience::Admin, "user.deleted") => if ru { format!("🗑 Удалён пользователь {n}") } else { format!("🗑 User {n} deleted") },
+        (Audience::Admin, "user.status_changed") => match to {
+            "limited" => if ru { format!("⛔ {n}: трафик закончился") } else { format!("⛔ {n}: out of traffic") },
+            "expired" => if ru { format!("⌛ {n}: срок истёк") } else { format!("⌛ {n}: expired") },
+            "disabled" => if ru { format!("🚫 {n} отключён") } else { format!("🚫 {n} disabled") },
+            "active" if from == "on_hold" => if ru { format!("▶️ {n}: первое подключение, срок пошёл") } else { format!("▶️ {n}: first connection, the time runs") },
+            "active" => if ru { format!("✅ {n} снова активен") } else { format!("✅ {n} is active again") },
+            _ => return None,
+        },
+        (Audience::Admin, "user.reminded") => match f.reminder.as_deref() {
+            Some("usage") => if ru { format!("⚠️ {n}: израсходовано {t}% трафика") } else { format!("⚠️ {n}: {t}% of the traffic used") },
+            Some("expiry") => if ru { format!("⏰ {n}: до конца {t} дн.") } else { format!("⏰ {n}: {t} days left") },
+            _ => return None,
+        },
+        (Audience::Admin, "user.extended") => if ru { format!("➕ {n}: продлён на {days} дн.") } else { format!("➕ {n}: extended by {days} days") },
+        (Audience::Admin, "user.traffic_reset") => if ru { format!("🔄 {n}: трафик сброшен") } else { format!("🔄 {n}: traffic reset") },
+        (Audience::Admin, "user.next_plan_started") => if ru { format!("📦 {n}: начался следующий тариф") } else { format!("📦 {n}: the next plan started") },
+        (Audience::Admin, "iam.login_failed") => if ru { format!("🔐 Неудачный вход в панель: {n}") } else { format!("🔐 Failed panel login: {n}") },
+        (Audience::Admin, "iam.refresh_reused") => if ru { format!("🚨 Повторно использован токен сессии {n}: сессия закрыта") } else { format!("🚨 A session token of {n} was reused: the session is closed") },
+        (Audience::User, "user.reminded") => match f.reminder.as_deref() {
+            Some("usage") => if ru { format!("⚠️ Израсходовано {t}% трафика. Осталось {left}.") } else { format!("⚠️ {t}% of your traffic is used. {left} left.") },
+            Some("expiry") => if ru { format!("⏰ Подписка закончится через {t} дн. ({date}).") } else { format!("⏰ Your subscription ends in {t} days ({date}).") },
+            _ => return None,
+        },
+        (Audience::User, "user.status_changed") => match to {
+            "limited" => if ru { format!("⛔ Трафик закончился.") } else { format!("⛔ You are out of traffic.") },
+            "expired" => if ru { format!("⌛ Срок подписки истёк.") } else { format!("⌛ Your subscription expired.") },
+            "active" if from == "on_hold" => if ru { format!("▶️ Подписка активирована.") } else { format!("▶️ Your subscription is activated.") },
+            "active" => if ru { format!("✅ Подписка снова активна.") } else { format!("✅ Your subscription is active again.") },
+            _ => return None,
+        },
+        (Audience::User, "user.extended") => if ru { format!("➕ Подписка продлена на {days} дн.") } else { format!("➕ Your subscription is extended by {days} days.") },
+        (Audience::User, "user.traffic_reset") => if ru { format!("🔄 Трафик обновлён.") } else { format!("🔄 Your traffic is renewed.") },
+        (Audience::User, "user.next_plan_started") => if ru { format!("📦 Подключён новый тариф.") } else { format!("📦 Your new plan started.") },
+        (Audience::User, "user.plan_applied") => if ru { format!("📦 Подключён новый тариф.") } else { format!("📦 Your new plan started.") },
+        (Audience::User, "user.credentials_revoked") => if ru { format!("🔑 Ключи обновлены: обновите подписку в приложении.") } else { format!("🔑 Your keys changed: update the subscription in the app.") },
+        _ => return None,
+    };
+    Some(text)
 }
 
 #[cfg(test)]

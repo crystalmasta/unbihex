@@ -12,6 +12,7 @@ use panel_subscribers::{Device, PortalSession, QuotaUsage, Subscription, User, U
 use serde_json::Value;
 
 use crate::events::Envelope;
+use crate::notify::{Delivery, NewDelivery, Webhook};
 
 #[async_trait]
 pub trait AdminRepo: Send + Sync {
@@ -285,4 +286,45 @@ pub trait AccessRepo: Send + Sync {
 pub trait SettingsRepo: Send + Sync {
     async fn get(&self, key: &str) -> Result<Option<Value>>;
     async fn set(&self, key: &str, value: &Value) -> Result<()>;
+}
+
+#[async_trait]
+pub trait WebhookRepo: Send + Sync {
+    async fn next_id(&self) -> Result<i64>;
+    async fn get(&self, id: i64) -> Result<Option<Webhook>>;
+    /// Ordered by id.
+    async fn list(&self) -> Result<Vec<Webhook>>;
+    /// Inserts or updates.
+    async fn save(&self, w: &Webhook) -> Result<()>;
+    /// False when there was no such webhook; its deliveries go with it.
+    async fn delete(&self, id: i64) -> Result<bool>;
+}
+
+#[async_trait]
+pub trait DeliveryRepo: Send + Sync {
+    /// Stores the deliveries (due at `now`) and, when given, moves the consumer's outbox cursor
+    /// to `up_to`, in one transaction.
+    async fn enqueue(&self, items: &[NewDelivery], now: UnixTime, ack: Option<(&str, i64)>) -> Result<()>;
+    /// Unfinished deliveries due by `now`, the longest waiting first.
+    async fn due(&self, now: UnixTime, limit: i64) -> Result<Vec<Delivery>>;
+    /// It went: one more attempt, finished at `now`, ok.
+    async fn sent(&self, id: i64, now: UnixTime) -> Result<()>;
+    /// It failed: one more attempt and the error; tried again at `next_at`, or finished (not ok)
+    /// at `now` when `None`.
+    async fn failed(&self, id: i64, error: &str, next_at: Option<UnixTime>, now: UnixTime) -> Result<()>;
+    /// Newest first, with the total.
+    async fn list(&self, offset: i64, limit: i64) -> Result<(Vec<Delivery>, i64)>;
+    /// Deletes deliveries finished before `before`; how many.
+    async fn purge(&self, before: UnixTime) -> Result<u64>;
+}
+
+/// Where notifications leave the panel.
+#[async_trait]
+pub trait Sender: Send + Sync {
+    /// POSTs a JSON body with extra headers; an answer other than 2xx is an error. Errors never
+    /// carry the URL (Discord webhook URLs are secrets).
+    async fn post_json(&self, url: &str, body: &str, headers: &[(String, String)]) -> Result<()>;
+    /// A message from the panel's bot; an error when no bot token is set. Errors never carry
+    /// the token.
+    async fn telegram(&self, chat_id: i64, text: &str) -> Result<()>;
 }

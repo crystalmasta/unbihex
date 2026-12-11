@@ -4,6 +4,7 @@
 use panel_subscribers::ReminderRules;
 use serde::{Deserialize, Serialize};
 
+use crate::notices::Lang;
 use crate::{Actor, App, AppError, AppResult};
 
 const KEY: &str = "panel";
@@ -31,6 +32,13 @@ pub struct PanelSettings {
     pub remind_usage_percent: Vec<i64>,
     /// Remind users this many days before they expire (1–365).
     pub remind_days_left: Vec<i64>,
+    /// Event kinds admins hear about (Telegram: owners and the admin of the user; Discord).
+    pub notify_admin_events: Vec<String>,
+    /// Users with a `telegram_id` hear about their subscription from the bot.
+    pub notify_users: bool,
+    /// Discord webhook for admin notices: `https://discord.com/api/webhooks/…`.
+    pub discord_webhook_url: Option<String>,
+    pub notify_language: Lang,
 }
 
 impl Default for PanelSettings {
@@ -46,6 +54,12 @@ impl Default for PanelSettings {
             portal_telegram_login: false,
             remind_usage_percent: vec![80, 95],
             remind_days_left: vec![3, 1],
+            notify_admin_events: ["user.created", "user.deleted", "user.status_changed", "user.reminded", "iam.refresh_reused"]
+                .map(String::from)
+                .to_vec(),
+            notify_users: true,
+            discord_webhook_url: None,
+            notify_language: Lang::Ru,
         }
     }
 }
@@ -70,6 +84,15 @@ impl PanelSettings {
         let bad = |v: &[i64], range: std::ops::RangeInclusive<i64>| v.len() > 5 || v.iter().any(|x| !range.contains(x));
         if bad(&self.remind_usage_percent, 1..=99) || bad(&self.remind_days_left, 1..=365) {
             return Err(AppError::invalid("Reminders: at most 5 each, percents 1 to 99, days 1 to 365"));
+        }
+        let kind_ok = |k: &String| (1..=64).contains(&k.len()) && k.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == '.');
+        if self.notify_admin_events.len() > 40 || !self.notify_admin_events.iter().all(kind_ok) {
+            return Err(AppError::invalid("notify_admin_events: at most 40 event kinds like user.created"));
+        }
+        if let Some(u) = &self.discord_webhook_url
+            && !(u.starts_with("https://discord.com/api/webhooks/") || u.starts_with("https://discordapp.com/api/webhooks/"))
+        {
+            return Err(AppError::invalid("discord_webhook_url must be a Discord webhook URL"));
         }
         Ok(())
     }
