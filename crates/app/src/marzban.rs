@@ -92,6 +92,8 @@ pub struct ImportReport {
     pub users: usize,
     /// `(name, why)` of everything left out.
     pub skipped: Vec<(String, String)>,
+    /// What the owner should know (keys that could not come over).
+    pub notes: Vec<String>,
 }
 
 /// Unlimited when absent or not positive.
@@ -323,6 +325,12 @@ impl App {
             self.issue_subscription(user.id()).await?;
             self.legacy.set_marzban_user(user.id(), u.sub_revoked_at).await?;
             report.users += 1;
+        }
+        let with_ss = dump.users.iter().filter(|u| u.proxies.iter().any(|(t, _)| t.eq_ignore_ascii_case("shadowsocks"))).count();
+        if with_ss > 0 {
+            report.notes.push(format!(
+                "{with_ss} users had Shadowsocks keys of Marzban (not Shadowsocks 2022): they got new keys; their Shadowsocks clients need the new subscription"
+            ));
         }
         tracing::info!(admins = report.admins, plans = report.plans, users = report.users, skipped = report.skipped.len(), "Marzban import done");
         Ok(report)

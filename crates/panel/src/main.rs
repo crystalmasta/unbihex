@@ -134,6 +134,31 @@ enum AdminCmd {
     List,
 }
 
+/// The core of the command line: there is none, and nothing asks it anything.
+struct NoCore;
+
+#[async_trait::async_trait]
+impl Core for NoCore {
+    async fn set_inbounds(&self, _: &[panel_network::InboundSpec]) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn set_users(&self, _: &[panel_app::ports::CoreUser]) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn upsert_user(&self, _: &panel_app::ports::CoreUser) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn remove_user(&self, _: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn take_traffic(&self) -> anyhow::Result<panel_app::ports::CoreTraffic> {
+        Ok(Default::default())
+    }
+    async fn online(&self) -> anyhow::Result<Vec<panel_app::ports::CoreOnline>> {
+        Ok(Vec::new())
+    }
+}
+
 /// `ADMIN_PASSWORD`, or asked for on the terminal without echo.
 fn password() -> anyhow::Result<String> {
     if let Ok(p) = std::env::var("ADMIN_PASSWORD") {
@@ -157,6 +182,9 @@ async fn run_command(app: &App, pool: &SqlitePool, cmd: &Command) -> anyhow::Res
             println!("imported: {} admins, {} plans, {} users", report.admins, report.plans, report.users);
             for (name, why) in &report.skipped {
                 println!("skipped {name}: {why}");
+            }
+            for note in &report.notes {
+                println!("note: {note}");
             }
         }
         Command::Admin { cmd } => match cmd {
@@ -245,19 +273,23 @@ async fn main() -> anyhow::Result<()> {
         metrics_token: cfg.metrics_token.clone(),
         ..Settings::default()
     };
-    let core = Arc::new(panel_core_local::LocalCore::start().await?);
     let mut sinks: Vec<Arc<dyn AlertSink>> = Vec::new();
     if let Some(token) = &cfg.telegram_bot_token {
         sinks.push(Arc::new(panel_infra::TelegramAlerts::new(token.clone(), pool.clone())?));
     }
+    if let Some(cmd) = &args.command {
+        // The command line changes the database only: no core, no listeners. A running panel
+        // takes the changes from the outbox.
+        let app = build(&pool, panel_infra::jwt_secret(&pool).await?, settings, Arc::new(NoCore), sinks).await?;
+        if let Some((user, pass)) = &cfg.owner {
+            app.bootstrap_owner(user, pass).await.map_err(|e| anyhow::anyhow!("owner {user}: {}", e.message))?;
+        }
+        return run_command(&app, &pool, cmd).await;
+    }
+    let core = Arc::new(panel_core_local::LocalCore::start().await?);
     let app = build(&pool, panel_infra::jwt_secret(&pool).await?, settings, core.clone(), sinks).await?;
     if let Some((user, pass)) = &cfg.owner {
         app.bootstrap_owner(user, pass).await.map_err(|e| anyhow::anyhow!("owner {user}: {}", e.message))?;
-    }
-    if let Some(cmd) = &args.command {
-        let r = run_command(&app, &pool, cmd).await;
-        core.shutdown().await;
-        return r;
     }
     if let Some(dir) = cfg.backup_dir.clone() {
         tokio::spawn(backups(pool.clone(), dir, cfg.backup_every_hours, cfg.backup_keep, app.clone()));

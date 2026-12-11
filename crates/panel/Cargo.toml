@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+async-trait = "0.1"
 axum = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 rpassword = "7"
@@ -23,6 +24,7 @@ panel-core-local = { path = "../core-local" }
 panel-core-remote = { path = "../core-remote" }
 panel-infra = { path = "../infra" }
 panel-kernel = { path = "../kernel" }
+panel-network = { path = "../network" }
 sqlx = { version = "0.8", default-features = false, features = ["sqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 tracing = "0.1"

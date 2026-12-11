@@ -1178,6 +1178,8 @@ mod notify {
         assert_eq!(s, StatusCode::CREATED, "{hook}");
         let secret = hook["secret"].as_str().unwrap().to_owned();
         assert_eq!(secret.len(), 64);
+        let (_, audit) = call(&admin, "GET", "/api/v1/audit?action=webhook.*", Some(&t), None).await;
+        assert_eq!((audit["total"].as_i64(), audit["items"][0]["details"]["host"].as_str()), (Some(1), Some("hook.example")));
         app.pump_notifications().await.unwrap();
         app.deliver_due().await.unwrap();
         catcher.take(); // the admin changes so far
@@ -1304,6 +1306,7 @@ mod marzban {
         assert_eq!((report.admins, report.plans, report.users), (2, 2, 3), "{report:?}");
         assert!(report.skipped.iter().any(|(n, _)| n == "root"));
         assert!(report.skipped.iter().any(|(n, _)| n == "x"));
+        assert!(report.notes.is_empty(), "nobody had Shadowsocks: {:?}", report.notes);
 
         let t = token(&admin, OWNER.0, OWNER.1).await;
         let (_, page) = call(&admin, "GET", "/api/v1/users?search=alice", Some(&t), None).await;

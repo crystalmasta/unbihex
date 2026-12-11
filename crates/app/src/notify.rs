@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 
 use crate::formats::{RemarkVars, expand_remark};
+use crate::events::{DomainEvent, WebhookEvent};
 use crate::notices::{Audience, NoticeFacts, notice_text};
 use crate::ports::OutboxItem;
 use crate::{Actor, App, AppError, AppResult};
@@ -170,6 +171,14 @@ fn short(e: &anyhow::Error) -> String {
     format!("{e:#}").replace('\n', " ").chars().take(300).collect()
 }
 
+/// The host of a URL (without scheme, credentials, port or path), for the audit log.
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    host.split(':').next().unwrap_or("").to_owned()
+}
+
 /// A new webhook.
 #[derive(Clone, Debug, Default)]
 pub struct WebhookInput {
@@ -322,7 +331,7 @@ impl App {
             updated_at: now,
         };
         self.webhooks.save(&w).await?;
-        tracing::info!(admin = actor.admin.username().as_str(), webhook = w.id, "webhook created");
+        self.audit.record(&actor.envelopes(now, [DomainEvent::Notify(WebhookEvent::Created { webhook: w.id, host: host_of(&w.url) })])).await?;
         Ok(w)
     }
 
@@ -344,7 +353,8 @@ impl App {
         check_webhook(&w.url, &w.events)?;
         w.updated_at = self.now();
         self.webhooks.save(&w).await?;
-        tracing::info!(admin = actor.admin.username().as_str(), webhook = w.id, "webhook changed");
+        let e = WebhookEvent::Updated { webhook: w.id, host: host_of(&w.url), secret_rotated: p.rotate_secret };
+        self.audit.record(&actor.envelopes(w.updated_at, [DomainEvent::Notify(e)])).await?;
         Ok(w)
     }
 
@@ -354,7 +364,7 @@ impl App {
         if !self.webhooks.delete(id).await? {
             return Err(AppError::not_found("Webhook not found"));
         }
-        tracing::info!(admin = actor.admin.username().as_str(), webhook = id, "webhook deleted");
+        self.audit.record(&actor.envelopes(self.now(), [DomainEvent::Notify(WebhookEvent::Deleted { webhook: id })])).await?;
         Ok(())
     }
 
@@ -402,5 +412,7 @@ mod tests {
         assert!(check_webhook("ftp://x", &[]).is_err());
         assert!(check_webhook("https://x", &["User.Created".into()]).is_err());
         assert!(check_webhook("https://x", &["user.".into()]).is_ok());
+        assert_eq!(host_of("https://bot:tok@hooks.example.com:8443/in/SECRET?x=1"), "hooks.example.com");
+        assert_eq!(host_of("http://10.0.0.1/a"), "10.0.0.1");
     }
 }

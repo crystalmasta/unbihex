@@ -14,6 +14,17 @@ pub enum DomainEvent {
     Catalog(CatalogEvent),
     Subscribers(UserEvent),
     Network(NetworkEvent),
+    Notify(WebhookEvent),
+}
+
+/// Changes of webhooks (they are not aggregates of a domain crate, but where events go is
+/// worth an audit line).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebhookEvent {
+    /// `host`: the URL's host only (paths may hold tokens).
+    Created { webhook: i64, host: String },
+    Updated { webhook: i64, host: String, secret_rotated: bool },
+    Deleted { webhook: i64 },
 }
 
 /// An event with its circumstances; repositories store envelopes (audit log and outbox) in the
@@ -67,6 +78,11 @@ impl Envelope {
                 UserEvent::StatusChanged { .. } => "user.status_changed",
                 UserEvent::Reminded { .. } => "user.reminded",
                 UserEvent::Imported { .. } => "user.imported",
+            },
+            DomainEvent::Notify(e) => match e {
+                WebhookEvent::Created { .. } => "notify.webhook_created",
+                WebhookEvent::Updated { .. } => "notify.webhook_updated",
+                WebhookEvent::Deleted { .. } => "notify.webhook_deleted",
             },
             DomainEvent::Network(e) => match e {
                 NetworkEvent::InboundCreated { .. } => "network.inbound_created",
@@ -186,6 +202,13 @@ pub fn audit_record(e: &DomainEvent) -> Option<AuditRecord> {
             UserEvent::NextPlanStarted { user, plan } => rec("user.plan_next", format!("user:{user}"), Some(json!({ "plan_id": plan.0 }))),
             UserEvent::Imported { user, username } => rec("user.import", format!("user:{user}"), Some(json!({ "username": username }))),
             UserEvent::StatusChanged { .. } | UserEvent::Reminded { .. } => None,
+        },
+        DomainEvent::Notify(e) => match e {
+            WebhookEvent::Created { webhook, host } => rec("webhook.create", format!("webhook:{webhook}"), Some(json!({ "host": host }))),
+            WebhookEvent::Updated { webhook, host, secret_rotated } => {
+                rec("webhook.update", format!("webhook:{webhook}"), Some(json!({ "host": host, "secret_rotated": secret_rotated })))
+            }
+            WebhookEvent::Deleted { webhook } => rec("webhook.delete", format!("webhook:{webhook}"), None),
         },
         DomainEvent::Network(e) => match e {
             NetworkEvent::InboundCreated { inbound, tag } => rec("inbound.create", format!("inbound:{inbound}"), Some(json!({ "tag": tag }))),
