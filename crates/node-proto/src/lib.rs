@@ -12,7 +12,11 @@
 
 pub mod tls;
 
-use panel_network::{InboundSpec, Reality, Security, Tls};
+use panel_network::{InboundProtocol, InboundSpec, Reality, Security, Tls};
+
+fn vless() -> String {
+    "vless".into()
+}
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -32,6 +36,9 @@ pub enum WireSecurity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireInbound {
     pub tag: String,
+    /// `vless` (also when missing: older panels) or `trojan`.
+    #[serde(default = "vless")]
+    pub protocol: String,
     pub listen: String,
     pub port: u16,
     pub security: WireSecurity,
@@ -50,7 +57,7 @@ impl From<&InboundSpec> for WireInbound {
             },
             Security::Tls(t) => WireSecurity::Tls { certificate_file: t.certificate_file.clone(), key_file: t.key_file.clone() },
         };
-        WireInbound { tag: s.tag.clone(), listen: s.listen.clone(), port: s.port, security, enabled: s.enabled }
+        WireInbound { tag: s.tag.clone(), protocol: s.protocol.as_str().to_owned(), listen: s.listen.clone(), port: s.port, security, enabled: s.enabled }
     }
 }
 
@@ -67,7 +74,8 @@ impl WireInbound {
             }),
             WireSecurity::Tls { certificate_file, key_file } => Security::Tls(Tls { certificate_file: certificate_file.clone(), key_file: key_file.clone() }),
         };
-        let spec = InboundSpec { tag: self.tag.clone(), listen: self.listen.clone(), port: self.port, security, enabled: self.enabled };
+        let protocol = InboundProtocol::parse(&self.protocol).ok_or_else(|| anyhow::anyhow!("unknown protocol {}", self.protocol))?;
+        let spec = InboundSpec { tag: self.tag.clone(), protocol, listen: self.listen.clone(), port: self.port, security, enabled: self.enabled };
         spec.validate()?;
         Ok(spec)
     }
@@ -80,6 +88,8 @@ pub struct WireUser {
     pub uuid: String,
     pub flow: String,
     pub max_ips: Option<u32>,
+    #[serde(default)]
+    pub trojan: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +154,7 @@ mod tests {
     fn inbounds_survive_the_wire() {
         let spec = InboundSpec {
             tag: "nl".into(),
+            protocol: InboundProtocol::Trojan,
             listen: "0.0.0.0".into(),
             port: 443,
             security: Security::Tls(Tls { certificate_file: "/c.pem".into(), key_file: "/k.pem".into() }),

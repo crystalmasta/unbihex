@@ -24,7 +24,7 @@ pub struct LocalCore {
 /// The engine's config of a panel inbound.
 pub fn vless_config(spec: &InboundSpec) -> Result<VlessInboundConfig> {
     let ip: IpAddr = spec.listen.parse().context("listen address")?;
-    let mut v = serde_json::json!({ "tag": spec.tag, "listen": SocketAddr::new(ip, spec.port).to_string() });
+    let mut v = serde_json::json!({ "tag": spec.tag, "protocol": spec.protocol.as_str(), "listen": SocketAddr::new(ip, spec.port).to_string() });
     match &spec.security {
         Security::Reality(r) => {
             v["reality"] = serde_json::json!({
@@ -39,7 +39,7 @@ pub fn vless_config(spec: &InboundSpec) -> Result<VlessInboundConfig> {
 }
 
 fn user_spec(u: &CoreUser) -> UserSpec {
-    UserSpec { key: u.key.clone(), id: u.uuid.clone(), flow: u.flow.clone(), max_ips: u.max_ips }
+    UserSpec { key: u.key.clone(), id: u.uuid.clone(), flow: u.flow.clone(), max_ips: u.max_ips, trojan: u.trojan.clone() }
 }
 
 impl LocalCore {
@@ -140,6 +140,7 @@ mod tests {
     #[test]
     fn panel_inbounds_become_engine_configs() {
         let reality = InboundSpec {
+            protocol: panel_network::InboundProtocol::Vless,
             tag: "r".into(),
             listen: "::".into(),
             port: 443,
@@ -164,7 +165,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_empty_core_starts_and_takes_users() {
         let core = LocalCore::start().await.unwrap();
-        let u = CoreUser { key: "7".into(), uuid: "6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6".into(), flow: String::new(), max_ips: None };
+        let u = CoreUser { key: "7".into(), uuid: "6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6".into(), flow: String::new(), max_ips: None, trojan: Some("tpass".into()) };
         core.set_users(std::slice::from_ref(&u)).await.unwrap();
         core.remove_user("7").await.unwrap();
         core.remove_user("unknown").await.unwrap();

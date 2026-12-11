@@ -13,6 +13,7 @@ pub fn inbound_spec(b: InboundBody) -> InboundSpec {
     match b.security {
         SecurityBody::Reality { dest, server_names, private_key, short_ids } => InboundSpec {
             tag: b.tag,
+            protocol: b.protocol.into(),
             listen: b.listen,
             port: b.port,
             security: Security::Reality(Reality {
@@ -26,6 +27,7 @@ pub fn inbound_spec(b: InboundBody) -> InboundSpec {
         },
         SecurityBody::Tls { certificate_file, key_file } => InboundSpec {
             tag: b.tag,
+            protocol: b.protocol.into(),
             listen: b.listen,
             port: b.port,
             security: Security::Tls(Tls {
@@ -48,6 +50,7 @@ pub fn inbound_view(i: &Inbound) -> InboundView {
         Security::Reality(r) => InboundView {
             id: s.id.0,
             tag: s.spec.tag.clone(),
+            protocol: s.spec.protocol.as_str(),
             listen: s.spec.listen.clone(),
             port: s.spec.port,
             security: SecurityView::Reality {
@@ -63,6 +66,7 @@ pub fn inbound_view(i: &Inbound) -> InboundView {
         Security::Tls(t) => InboundView {
             id: s.id.0,
             tag: s.spec.tag.clone(),
+            protocol: s.spec.protocol.as_str(),
             listen: s.spec.listen.clone(),
             port: s.spec.port,
             security: SecurityView::Tls {

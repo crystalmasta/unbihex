@@ -480,6 +480,7 @@ mod core_e2e {
     use unbihex_engine::outbound::tls::TlsClient;
     use unbihex_engine::outbound::vless::VlessOutbound;
     use unbihex_engine::outbound::{Outbound, ServerEndpoint};
+    use tower::ServiceExt;
     use unbihex_engine::session::{Network, Session};
 
     use super::*;
@@ -601,11 +602,71 @@ mod core_e2e {
         // Deleting the inbound stops its listener.
         let (status, _) = call(&admin, "DELETE", &format!("/api/v1/inbounds/{}", view["id"]), Some(&t), None).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "nobody listens any more");
+        // The listener's task ends a moment after the core is told.
+        let mut closed = false;
+        for _ in 0..30 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(closed, "nobody listens any more");
     }
 
     fn rand_suffix() -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64
+    }
+
+    /// Stage 11: a Trojan inbound takes the user's Trojan password from the panel, carries
+    /// traffic to the user, and subscriptions give a trojan:// link for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trojan_users_go_through_the_core() {
+        use unbihex_engine::address::TargetAddr;
+        use unbihex_engine::outbound::trojan::{CMD_TCP, encode_request, password_hash};
+
+        let (admin, public, app) = app().await;
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let ck = rcgen::generate_simple_self_signed(vec!["vless.test".into()]).unwrap();
+        let dir = std::env::temp_dir().join(format!("panel-trojan-{}", rand_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::fs::write(&cert, ck.cert.pem()).unwrap();
+        std::fs::write(&key, ck.signing_key.serialize_pem()).unwrap();
+        let port = free_port();
+        let body = json!({ "tag": "tro", "protocol": "trojan", "listen": "127.0.0.1", "port": port,
+            "security": { "type": "tls", "certificate_file": cert, "key_file": key } });
+        let (status, inbound) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(body)).await;
+        assert_eq!((status, inbound["protocol"].as_str()), (StatusCode::CREATED, Some("trojan")), "{inbound}");
+        call(&admin, "POST", "/api/v1/hosts", Some(&t), Some(json!({ "inbound_id": inbound["id"], "remark": "TR", "address": "tr.example.com" }))).await;
+
+        let (_, user) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "trudy" }))).await;
+        let id = user["id"].as_i64().unwrap();
+        let password = user["credentials"].as_array().unwrap().iter().find(|c| c["protocol"] == "trojan").unwrap()["secret"].as_str().unwrap().to_owned();
+        app.pump_core().await.unwrap();
+
+        let tls_cfg = TlsConfig { enabled: true, sni: Some("vless.test".into()), alpn: vec![], pinned_sha256: vec![], allow_insecure: false, trusted_sha256: Vec::new(), fingerprint: None };
+        let tls = TlsClient::with_extra_roots(&tls_cfg, "vless.test", vec![ck.cert.der().clone()]).unwrap();
+        let echo = tcp_echo().await;
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut s = tls.connect(tcp).await.unwrap();
+        s.write_all(&encode_request(&password_hash(&password), CMD_TCP, &TargetAddr::from(echo)).unwrap()).await.unwrap();
+        s.write_all(&[3u8; 700]).await.unwrap();
+        s.flush().await.unwrap();
+        let mut back = vec![0u8; 700];
+        tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back)).await.unwrap().unwrap();
+        assert_eq!(back, vec![3u8; 700]);
+        app.collect_usage().await.unwrap();
+        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 1400);
+
+        let (_, links) = call(&admin, "GET", &format!("/api/v1/users/{id}/subscriptions"), Some(&t), None).await;
+        let link = links["links"][0].as_str().unwrap().to_owned();
+        let token = link.rsplit('/').next().unwrap();
+        let req = Request::builder().uri(format!("/sub/{token}?format=links")).body(Body::empty()).unwrap();
+        let resp = public.clone().oneshot(req).await.unwrap();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let decoded = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &body).unwrap()).unwrap();
+        assert!(decoded.starts_with(&format!("trojan://{password}@tr.example.com:{port}?type=tcp&security=tls")), "{decoded}");
     }
 
     /// Stage 7: a node over pinned HTTPS runs the inbounds and users the panel gives it; its

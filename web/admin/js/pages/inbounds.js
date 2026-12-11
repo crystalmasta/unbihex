@@ -7,6 +7,7 @@ function inboundForm(i, onSave) {
   const sec = i.security || { type: 'reality', server_names: [] };
   const form = h('form.form',
     field('Тег', 'tag', { value: i.tag, required: true }),
+    field('Протокол', 'protocol', { options: [['vless', 'VLESS'], ['trojan', 'Trojan']], value: i.protocol || 'vless' }),
     field('Адрес', 'listen', { value: i.listen || '0.0.0.0' }),
     field('Порт', 'port', { type: 'number', value: i.port ?? 443, required: true }),
     field('Тип', 'type', { options: SECURITY_TYPES, value: sec.type }),
@@ -23,6 +24,7 @@ function inboundForm(i, onSave) {
     const v = values(form);
     onSave({
       tag: v.tag,
+      protocol: v.protocol,
       listen: v.listen,
       port: num(v.port),
       enabled: v.enabled,
@@ -68,6 +70,7 @@ export async function render(root, { me }) {
     if (!inbounds) return;
     clear(list).append(inbounds.length === 0 ? h('div.muted', 'Inbounds пока нет') : table([
       ['Тег', (i) => i.tag],
+      ['Протокол', (i) => i.protocol],
       ['Порт', (i) => `${i.listen}:${i.port}`],
       ['Защита', (i) => i.security.type],
       ['Публичный ключ', (i) => i.security.type === 'reality' ? h('span.mono', i.security.public_key) : '—'],

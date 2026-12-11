@@ -35,6 +35,8 @@ pub struct ShareEntry {
     pub uuid: String,
     /// `xtls-rprx-vision` or empty.
     pub flow: String,
+    /// `Some`: a Trojan server with this password (`uuid` and `flow` are not used).
+    pub trojan: Option<String>,
     pub security: EntrySecurity,
 }
 
@@ -106,9 +108,35 @@ pub fn vless_link(e: &ShareEntry) -> String {
     format!("vless://{}@{host}:{}?{}#{}", e.uuid, e.port, query.join("&"), percent(&e.remark))
 }
 
-/// Standard base64 (with padding) of every [`vless_link`] joined by `\n`.
+/// `trojan://{password}@{host}:{port}?type=tcp&security=…&sni=…[&fp=…][&pbk=…&sid=…]#{remark}`, the
+/// password and values through [`percent`], an IPv6 host in brackets.
+pub fn trojan_link(e: &ShareEntry, password: &str) -> String {
+    let host = if e.address.contains(':') { format!("[{}]", e.address) } else { e.address.clone() };
+    let mut params: Vec<(&str, &str)> = vec![("type", "tcp")];
+    params.push(("security", if matches!(e.security, EntrySecurity::Reality { .. }) { "reality" } else { "tls" }));
+    params.push(("sni", e.security.sni()));
+    if let Some(fp) = e.security.fingerprint() {
+        params.push(("fp", fp));
+    }
+    if let EntrySecurity::Reality { public_key, short_id, .. } = &e.security {
+        params.push(("pbk", public_key));
+        params.push(("sid", short_id));
+    }
+    let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", percent(v))).collect();
+    format!("trojan://{}@{host}:{}?{}#{}", percent(password), e.port, query.join("&"), percent(&e.remark))
+}
+
+/// The share link of an entry: [`trojan_link`] for a Trojan server, else [`vless_link`].
+pub fn share_link(e: &ShareEntry) -> String {
+    match &e.trojan {
+        Some(p) => trojan_link(e, p),
+        None => vless_link(e),
+    }
+}
+
+/// Standard base64 (with padding) of every [`share_link`] joined by `\n`.
 pub fn links_body(entries: &[ShareEntry]) -> String {
-    STANDARD.encode(entries.iter().map(vless_link).collect::<Vec<_>>().join("\n"))
+    STANDARD.encode(entries.iter().map(share_link).collect::<Vec<_>>().join("\n"))
 }
 
 /// One sing-box outbound: `{"type": "vless", "tag": remark, "server": address, "server_port": port,
@@ -131,6 +159,16 @@ pub fn singbox_outbound(e: &ShareEntry) -> Value {
         tls["utls"] = json!({
             "enabled": true,
             "fingerprint": fingerprint,
+        });
+    }
+    if let Some(password) = &e.trojan {
+        return json!({
+            "type": "trojan",
+            "tag": e.remark,
+            "server": e.address,
+            "server_port": e.port,
+            "password": password,
+            "tls": tls,
         });
     }
     json!({
@@ -172,6 +210,24 @@ pub fn singbox_body(entries: &[ShareEntry]) -> String {
 /// "client-fingerprint": fingerprint}` (`flow` and `client-fingerprint` only when not empty), and for
 /// REALITY `"reality-opts": {"public-key": .., "short-id": ..}`.
 pub fn clash_proxy(e: &ShareEntry) -> Value {
+    if let Some(password) = &e.trojan {
+        let mut p = json!({
+            "name": e.remark,
+            "type": "trojan",
+            "server": e.address,
+            "port": e.port,
+            "password": password,
+            "udp": true,
+            "sni": e.security.sni(),
+        });
+        if let Some(fp) = e.security.fingerprint() {
+            p["client-fingerprint"] = json!(fp);
+        }
+        if let EntrySecurity::Reality { public_key, short_id, .. } = &e.security {
+            p["reality-opts"] = json!({ "public-key": public_key, "short-id": short_id });
+        }
+        return p;
+    }
     let mut p = json!({
         "name": e.remark,
         "type": "vless",
@@ -260,6 +316,7 @@ mod tests {
             port: 443,
             uuid: UUID.into(),
             flow: "xtls-rprx-vision".into(),
+            trojan: None,
             security: EntrySecurity::Reality { sni: "www.example.com".into(), fingerprint: "chrome".into(), public_key: "PUBKEY".into(), short_id: "0123abcd".into() },
         }
     }
@@ -271,6 +328,7 @@ mod tests {
             port: 8443,
             uuid: UUID.into(),
             flow: String::new(),
+            trojan: None,
             security: EntrySecurity::Tls { sni: "vpn.example.com".into(), fingerprint: "firefox".into() },
         }
     }
@@ -361,5 +419,22 @@ mod tests {
         assert_eq!(userinfo_header(1000, Some(5000), Some(UnixTime(1_900_000_000))), "upload=0; download=1000; total=5000; expire=1900000000");
         assert_eq!(userinfo_header(0, None, None), "upload=0; download=0; total=0; expire=0");
         assert_eq!(title_header("Мой VPN"), format!("base64:{}", STANDARD.encode("Мой VPN")));
+    }
+
+    #[test]
+    fn trojan_entries_in_every_format() {
+        let e = ShareEntry { trojan: Some("p@ss word".into()), ..reality() };
+        assert_eq!(
+            share_link(&e),
+            "trojan://p%40ss%20word@nl.example.com:443?type=tcp&security=reality&sni=www.example.com&fp=chrome&pbk=PUBKEY&sid=0123abcd#NL%20alice"
+        );
+        let t = ShareEntry { trojan: Some("pw".into()), ..tls() };
+        assert_eq!(share_link(&t), "trojan://pw@[2001:db8::1]:8443?type=tcp&security=tls&sni=vpn.example.com&fp=firefox#DE");
+        let sb = singbox_outbound(&e);
+        assert_eq!((sb["type"].as_str(), sb["password"].as_str(), sb.get("uuid")), (Some("trojan"), Some("p@ss word"), None));
+        assert_eq!(sb["tls"]["reality"]["public_key"], "PUBKEY");
+        let c = clash_proxy(&t);
+        assert_eq!((c["type"].as_str(), c["sni"].as_str(), c["password"].as_str()), (Some("trojan"), Some("vpn.example.com"), Some("pw")));
+        assert!(c.get("reality-opts").is_none());
     }
 }

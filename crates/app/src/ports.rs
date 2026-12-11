@@ -199,6 +199,8 @@ pub struct CoreUser {
     pub uuid: String,
     pub flow: String,
     pub max_ips: Option<u32>,
+    /// Trojan password.
+    pub trojan: Option<String>,
 }
 
 /// Traffic since the previous batch: `(key, up, down)`.

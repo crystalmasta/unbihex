@@ -523,6 +523,9 @@ pub enum SecurityBody {
 #[derive(Clone, Debug, Deserialize)]
 pub struct InboundBody {
     pub tag: String,
+    /// `vless` (default) or `trojan`.
+    #[serde(default)]
+    pub protocol: ProtocolDto,
     #[serde(default = "any_address")]
     pub listen: String,
     pub port: u16,
@@ -543,6 +546,8 @@ pub enum SecurityView {
 pub struct InboundView {
     pub id: i64,
     pub tag: String,
+    /// `vless` or `trojan`.
+    pub protocol: &'static str,
     pub listen: String,
     pub port: u16,
     pub security: SecurityView,
@@ -803,4 +808,21 @@ pub struct NodeView {
 pub struct PanelCertView {
     /// Goes into `NODE_PANEL_CERT_SHA256` of every node.
     pub sha256: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProtocolDto {
+    #[default]
+    Vless,
+    Trojan,
+}
+
+impl From<ProtocolDto> for panel_network::InboundProtocol {
+    fn from(p: ProtocolDto) -> Self {
+        match p {
+            ProtocolDto::Vless => panel_network::InboundProtocol::Vless,
+            ProtocolDto::Trojan => panel_network::InboundProtocol::Trojan,
+        }
+    }
 }

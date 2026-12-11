@@ -72,10 +72,32 @@ pub enum Security {
     Tls(Tls),
 }
 
-/// What an inbound is (VLESS for now; other protocols come with the core).
+/// What clients speak to an inbound after TLS or REALITY.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InboundProtocol {
+    #[default]
+    Vless,
+    Trojan,
+}
+
+impl InboundProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vless => "vless",
+            Self::Trojan => "trojan",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<InboundProtocol> {
+        [Self::Vless, Self::Trojan].into_iter().find(|p| p.as_str() == s)
+    }
+}
+
+/// What an inbound is: VLESS or Trojan behind TLS or REALITY.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboundSpec {
     pub tag: String,
+    pub protocol: InboundProtocol,
     /// IP to listen on, `0.0.0.0` by default.
     pub listen: String,
     pub port: u16,
@@ -281,6 +303,7 @@ mod tests {
 
     fn reality() -> InboundSpec {
         InboundSpec {
+            protocol: InboundProtocol::Vless,
             tag: "vless-reality".into(),
             listen: "0.0.0.0".into(),
             port: 443,

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use panel_kernel::{UnixTime, UserId};
-use panel_network::Security;
+use panel_network::{InboundProtocol, Security};
 use panel_subscribers::{AccessError, Device, DeviceInfo, Protocol, Subscription, User, admit_device};
 
 use crate::formats::{self, EntrySecurity, Format, RemarkVars, ShareEntry};
@@ -93,7 +93,7 @@ impl App {
     /// A user's share links (what the `links` format lists), for admins who see the user.
     pub async fn user_share_links(&self, actor: &Actor, id: UserId) -> AppResult<Vec<String>> {
         let user = self.get_user(actor, id).await?;
-        Ok(self.share_entries(&user, self.now()).await?.iter().map(formats::vless_link).collect())
+        Ok(self.share_entries(&user, self.now()).await?.iter().map(formats::share_link).collect())
     }
 
     /// A user by name, for admins who see the user.
@@ -160,12 +160,20 @@ impl App {
                     fingerprint: h.fingerprint.clone().unwrap_or_default(),
                 },
             };
+            let trojan = match i.protocol {
+                InboundProtocol::Vless => None,
+                InboundProtocol::Trojan => match s.credentials.iter().find(|c| c.protocol == Protocol::Trojan) {
+                    Some(c) => Some(c.secret.clone()),
+                    None => continue,
+                },
+            };
             out.push(ShareEntry {
                 remark: formats::expand_remark(&h.remark, &vars),
                 address: h.address.clone(),
                 port: h.port.unwrap_or(i.port),
                 uuid: uuid.clone(),
                 flow: self.settings.vless_flow.clone(),
+                trojan,
                 security,
             });
         }
