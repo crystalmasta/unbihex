@@ -12,6 +12,7 @@ mod outbox;
 mod plans;
 mod sessions;
 mod settings;
+mod usage;
 mod users;
 
 use std::str::FromStr;
@@ -37,6 +38,7 @@ pub use outbox::SqliteOutbox;
 pub use plans::SqlitePlans;
 pub use sessions::SqliteSessions;
 pub use settings::SqliteSettings;
+pub use usage::SqliteUsage;
 pub use users::SqliteUsers;
 
 /// Opens (creating when missing) and migrates the database.
@@ -68,6 +70,7 @@ pub struct Repos {
     pub outbox: Arc<SqliteOutbox>,
     pub access: Arc<SqliteAccess>,
     pub settings: Arc<SqliteSettings>,
+    pub usage: Arc<SqliteUsage>,
 }
 
 impl Repos {
@@ -83,6 +86,7 @@ impl Repos {
             outbox: Arc::new(SqliteOutbox(pool.clone())),
             access: Arc::new(SqliteAccess(pool.clone())),
             settings: Arc::new(SqliteSettings(pool.clone())),
+            usage: Arc::new(SqliteUsage(pool.clone())),
         }
     }
 }

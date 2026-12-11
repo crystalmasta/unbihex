@@ -16,6 +16,7 @@ use panel_app::alerts::Alerts;
 use panel_app::limiter::LoginLimiter;
 use panel_app::ports::{AlertSink, Core};
 use panel_app::{App, Settings};
+use panel_kernel::Clock;
 use panel_infra::{BcryptHasher, JwtTokens, OsRandom, Repos, SystemClock, X25519Keys};
 use sqlx::SqlitePool;
 
@@ -27,6 +28,18 @@ pub fn now() -> i64 {
 /// The app on a database: SQLite repositories, bcrypt, HS256 tokens with `jwt_secret`, the
 /// system clock and the OS random source, X25519 keys; 5 failed logins per 15 minutes.
 pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings, core: Arc<dyn Core>, alerts: Vec<Arc<dyn AlertSink>>) -> Arc<App> {
+    build_with_clock(pool, jwt_secret, settings, core, alerts, Arc::new(SystemClock))
+}
+
+/// [`build`] on a given clock (tests move time forward).
+pub fn build_with_clock(
+    pool: &SqlitePool,
+    jwt_secret: String,
+    settings: Settings,
+    core: Arc<dyn Core>,
+    alerts: Vec<Arc<dyn AlertSink>>,
+    clock: Arc<dyn Clock>,
+) -> Arc<App> {
     let r = Repos::new(pool);
     Arc::new(App {
         admins: r.admins,
@@ -40,11 +53,12 @@ pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings, core: Ar
         core,
         keys: Arc::new(X25519Keys),
         access: r.access,
+        usage: r.usage,
         prefs: r.settings,
         alerts: Alerts::new(alerts),
         hasher: Arc::new(BcryptHasher),
         tokens: Arc::new(JwtTokens::new(jwt_secret)),
-        clock: Arc::new(SystemClock),
+        clock,
         random: Arc::new(OsRandom),
         limiter: LoginLimiter::new(5, 15 * 60),
         settings,

@@ -6,6 +6,7 @@ mod audit;
 mod auth;
 mod network;
 mod plans;
+mod usage;
 mod users;
 
 use axum::Router;
@@ -21,4 +22,5 @@ pub fn routes() -> Router<Shared> {
         .merge(users::routes())
         .merge(network::routes())
         .merge(access::routes())
+        .merge(usage::routes())
 }

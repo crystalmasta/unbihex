@@ -96,8 +96,30 @@ pub trait UserRepo: Send + Sync {
     /// Users the core lets in (`active` and `on_hold`), with their credentials.
     async fn connectable(&self) -> Result<Vec<User>>;
     /// Users a time check may change at `now`: active ones whose time is over, on_hold ones
-    /// whose `on_hold_until` passed, and limited or expired ones with a queued plan.
+    /// whose `on_hold_until` passed, limited or expired ones with a queued plan, and those
+    /// whose scheduled reset or auto-delete is due.
     async fn due(&self, now: UnixTime) -> Result<Vec<UserId>>;
+    /// Active users expiring after `now` and by `until` (for reminders).
+    async fn expiring(&self, now: UnixTime, until: UnixTime) -> Result<Vec<UserId>>;
+}
+
+/// Traffic of one user on one UTC day (`day` = unix seconds / 86400).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DailyUsage {
+    pub day: i64,
+    pub up: u64,
+    pub down: u64,
+}
+
+/// Daily traffic history; kept after users are deleted.
+#[async_trait]
+pub trait UsageRepo: Send + Sync {
+    /// Adds `(user, up, down)` to `day` of node 0 (the local core), in one transaction.
+    async fn add(&self, day: i64, items: &[(UserId, u64, u64)]) -> Result<()>;
+    /// One user's days from `from` to `to` inclusive, oldest first; days without traffic left out.
+    async fn user_daily(&self, user: UserId, from: i64, to: i64) -> Result<Vec<DailyUsage>>;
+    /// Every user's traffic summed per day, `owner` keeping only that admin's current users.
+    async fn total_daily(&self, owner: Option<AdminId>, from: i64, to: i64) -> Result<Vec<DailyUsage>>;
 }
 
 /// A line of the audit log as it is read back.

@@ -28,6 +28,7 @@ pub fn routes() -> Router<Shared> {
         .route("/portal/api/devices/{id}", delete(delete_device))
         .route("/portal/api/subscription", get(links))
         .route("/portal/api/subscription/reissue", post(reissue))
+        .route("/portal/api/usage", get(usage))
 }
 
 /// A header as trimmed text; `None` when missing, empty or not text.
@@ -130,4 +131,10 @@ async fn links(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiResul
 async fn reissue(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiResult<Json<LinkView>> {
     let link = app.portal_reissue(&p).await?;
     Ok(Json(LinkView { link }))
+}
+
+/// `app.portal_usage(&p, days)` (default 30), each through `dto::daily_view`.
+async fn usage(State(app): State<Shared>, PortalAuth(p): PortalAuth, Query(q): Query<dto::UsageQuery>) -> ApiResult<Json<Vec<dto::DailyUsageView>>> {
+    let days = app.portal_usage(&p, q.days.unwrap_or(30)).await?;
+    Ok(Json(days.iter().map(dto::daily_view).collect()))
 }

@@ -16,6 +16,7 @@ pub mod prefs;
 pub mod subscription;
 pub mod ports;
 pub mod subscribers;
+pub mod usage;
 
 use std::sync::Arc;
 
@@ -28,7 +29,7 @@ pub use events::{DomainEvent, Envelope};
 
 use crate::alerts::Alerts;
 use crate::limiter::LoginLimiter;
-use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UserRepo};
+use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UsageRepo, UserRepo};
 
 /// Lifetimes of tokens and other knobs.
 #[derive(Clone, Debug)]
@@ -66,6 +67,8 @@ pub struct App {
     pub core: Arc<dyn Core>,
     pub keys: Arc<dyn RealityKeys>,
     pub access: Arc<dyn AccessRepo>,
+    /// Daily traffic history.
+    pub usage: Arc<dyn UsageRepo>,
     /// Panel settings (`prefs::PanelSettings`).
     pub prefs: Arc<dyn SettingsRepo>,
     pub alerts: Alerts,

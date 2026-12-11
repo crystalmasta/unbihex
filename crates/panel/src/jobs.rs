@@ -39,6 +39,9 @@ pub fn start(app: Arc<App>) -> JoinSet<()> {
     every(&mut jobs, "time", Duration::from_secs(30), app.clone(), |a| async move {
         a.enforce_time().await.map(drop).map_err(|e| e.message)
     });
+    every(&mut jobs, "reminders", Duration::from_secs(600), app.clone(), |a| async move {
+        a.remind_expiring().await.map(drop).map_err(|e| e.message)
+    });
     jobs.spawn(error_spikes(app));
     jobs
 }

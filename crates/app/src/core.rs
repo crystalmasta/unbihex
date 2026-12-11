@@ -16,6 +16,7 @@ use panel_subscribers::{Protocol, User, UserEvent};
 use crate::catalog::plan_terms;
 use crate::events::DomainEvent;
 use crate::ports::CoreUser;
+use crate::usage::day_of;
 use crate::{App, AppResult, system_envelopes};
 
 /// The outbox consumer of the core sync.
@@ -80,7 +81,8 @@ impl App {
     pub async fn pump_core(&self) -> AppResult<usize> {
         let items = self.outbox.pending(CORE, 500).await?;
         let Some(last) = items.last().map(|i| i.id) else { return Ok(0) };
-        let mut users: Vec<UserId> = items.iter().filter_map(|i| i.user).collect();
+        // Reminders change nothing the core sees.
+        let mut users: Vec<UserId> = items.iter().filter(|i| i.kind != "user.reminded").filter_map(|i| i.user).collect();
         users.sort();
         users.dedup();
         let inbounds_changed = items.iter().any(|i| i.kind.starts_with("network.inbound"));
@@ -103,31 +105,42 @@ impl App {
         Ok(users.len())
     }
 
-    /// Counts the traffic the core reports and marks online users; an on_hold user starts at
-    /// its first connection. Limits reached here end connections through the outbox.
+    /// Counts the traffic the core reports (and keeps it by day) and marks online users; an
+    /// on_hold user starts at its first connection; usage reminders go out. Limits reached
+    /// here end connections through the outbox.
     pub async fn collect_usage(&self) -> AppResult<()> {
         let now = self.now();
+        let rules = self.panel_settings().await?.reminder_rules();
         let r = async { Ok::<_, anyhow::Error>((self.core.take_traffic().await?, self.core.online().await?)) }.await;
         let (traffic, online) = match r {
             Ok(x) => x,
             Err(e) => return self.core_result(Err(e)).await,
         };
-        // id → (bytes, online)
-        let mut touched: BTreeMap<i64, (u64, bool)> = BTreeMap::new();
+        // id → (up, down, online)
+        let mut touched: BTreeMap<i64, (u64, u64, bool)> = BTreeMap::new();
         for (key, up, down) in traffic.items {
             if let Ok(id) = key.parse::<i64>() {
-                touched.entry(id).or_default().0 += up.saturating_add(down);
+                let t = touched.entry(id).or_default();
+                t.0 = t.0.saturating_add(up);
+                t.1 = t.1.saturating_add(down);
             }
         }
         for o in online {
             if let Ok(id) = o.key.parse::<i64>() {
-                touched.entry(id).or_default().1 = true;
+                touched.entry(id).or_default().2 = true;
             }
         }
-        for (id, (bytes, is_online)) in touched {
+        let daily: Vec<(UserId, u64, u64)> =
+            touched.iter().filter(|(_, t)| t.0 > 0 || t.1 > 0).map(|(id, t)| (UserId(*id), t.0, t.1)).collect();
+        if !daily.is_empty() {
+            self.usage.add(day_of(now), &daily).await?;
+        }
+        for (id, (up, down, is_online)) in touched {
             let Some(mut u) = self.users.get(UserId(id)).await? else { continue };
+            let bytes = up.saturating_add(down);
             if bytes > 0 {
                 u.record_usage(Bytes::new(i64::try_from(bytes).unwrap_or(i64::MAX))?, now);
+                u.remind(&rules, now);
             }
             if is_online {
                 u.mark_online(now);
@@ -139,8 +152,27 @@ impl App {
         Ok(())
     }
 
-    /// Time running out: expiry, on_hold starting by itself, the next queued plan. Returns
-    /// how many users changed.
+    /// Reminds users whose time runs out soon (usage reminders come with the traffic).
+    /// Returns how many users changed.
+    pub async fn remind_expiring(&self) -> AppResult<usize> {
+        let now = self.now();
+        let rules = self.panel_settings().await?.reminder_rules();
+        let Some(longest) = rules.days_left.iter().max() else { return Ok(0) };
+        let mut changed = 0;
+        for id in self.users.expiring(now, now.plus_days(*longest)).await? {
+            let Some(mut u) = self.users.get(id).await? else { continue };
+            u.remind(&rules, now);
+            let events = u.take_events();
+            if !events.is_empty() {
+                self.users.save(&u, &system_envelopes(now, subs(events))).await?;
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Time running out: expiry, on_hold starting by itself, the next queued plan, scheduled
+    /// traffic resets and auto-delete. Returns how many users changed.
     pub async fn enforce_time(&self) -> AppResult<usize> {
         let now = self.now();
         let mut changed = 0;
@@ -152,6 +184,14 @@ impl App {
             {
                 u.start_next_plan(&plan_terms(&plan), now)?;
                 did = true;
+            }
+            did |= u.reset_on_schedule(now);
+            if u.delete_due(now) {
+                u.mark_deleted();
+                let events = system_envelopes(now, subs(u.take_events()));
+                self.users.delete(id, &events).await?;
+                changed += 1;
+                continue;
             }
             if did {
                 let events = system_envelopes(now, subs(u.take_events()));

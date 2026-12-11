@@ -213,6 +213,13 @@ pub struct UserView {
     pub ip_limit: Option<i64>,
     pub note: Option<String>,
     pub telegram_id: Option<i64>,
+    pub auto_delete_days: Option<i64>,
+    /// When the status last changed.
+    pub status_at: i64,
+    /// The next scheduled traffic reset.
+    pub next_reset_at: Option<i64>,
+    /// When auto-delete removes the user.
+    pub delete_at: Option<i64>,
     pub used_traffic: i64,
     pub lifetime_traffic: i64,
     pub traffic_reset_at: i64,
@@ -388,6 +395,8 @@ pub struct UserCreateBody {
     #[serde(default)]
     pub telegram_id: Option<i64>,
     #[serde(default)]
+    pub auto_delete_days: Option<i64>,
+    #[serde(default)]
     pub disabled: bool,
 }
 
@@ -411,6 +420,8 @@ pub struct UserPatchBody {
     pub note: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub telegram_id: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub auto_delete_days: Option<Option<i64>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -660,4 +671,19 @@ pub struct PortalInfoView {
     pub announcements: Vec<String>,
     pub link_login: bool,
     pub telegram_login: bool,
+}
+
+/// `?days=` of usage history; default 30.
+#[derive(Debug, Deserialize)]
+pub struct UsageQuery {
+    pub days: Option<i64>,
+}
+
+/// Traffic of one UTC day.
+#[derive(Debug, Serialize)]
+pub struct DailyUsageView {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub up: u64,
+    pub down: u64,
 }

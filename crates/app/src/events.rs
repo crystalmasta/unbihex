@@ -65,6 +65,7 @@ impl Envelope {
                 UserEvent::PlanUnqueued { .. } => "user.plan_unqueued",
                 UserEvent::NextPlanStarted { .. } => "user.next_plan_started",
                 UserEvent::StatusChanged { .. } => "user.status_changed",
+                UserEvent::Reminded { .. } => "user.reminded",
             },
             DomainEvent::Network(e) => match e {
                 NetworkEvent::InboundCreated { .. } => "network.inbound_created",
@@ -92,7 +93,8 @@ impl Envelope {
                 | UserEvent::PlanQueued { user, .. }
                 | UserEvent::PlanUnqueued { user, .. }
                 | UserEvent::NextPlanStarted { user, .. }
-                | UserEvent::StatusChanged { user, .. } => *user,
+                | UserEvent::StatusChanged { user, .. }
+                | UserEvent::Reminded { user, .. } => *user,
             }),
             _ => None,
         }
@@ -158,7 +160,7 @@ pub fn audit_record(e: &DomainEvent) -> Option<AuditRecord> {
             UserEvent::PlanQueued { user, plan, .. } => rec("user.plan_queue", format!("user:{user}"), Some(json!({ "plan_id": plan.0 }))),
             UserEvent::PlanUnqueued { user, queued } => rec("user.plan_unqueue", format!("user:{user}"), Some(json!({ "queued_id": queued }))),
             UserEvent::NextPlanStarted { user, plan } => rec("user.plan_next", format!("user:{user}"), Some(json!({ "plan_id": plan.0 }))),
-            UserEvent::StatusChanged { .. } => None,
+            UserEvent::StatusChanged { .. } | UserEvent::Reminded { .. } => None,
         },
         DomainEvent::Network(e) => match e {
             NetworkEvent::InboundCreated { inbound, tag } => rec("inbound.create", format!("inbound:{inbound}"), Some(json!({ "tag": tag }))),

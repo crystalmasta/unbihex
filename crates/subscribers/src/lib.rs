@@ -10,6 +10,7 @@ mod user;
 pub use access::{AccessError, Device, DeviceInfo, PortalSession, Subscription, admit_device};
 pub use policy::{QuotaError, QuotaUsage, ResellerQuota, Viewer};
 pub use user::{
-    Credential, NewUser, PlanTerms, Protocol, QueuedPlan, User, UserChanges, UserError, UserEvent, UserState, UserStatus,
+    Credential, NewUser, PlanTerms, Protocol, QueuedPlan, Reminder, ReminderKind, ReminderRules, User, UserChanges, UserError,
+    UserEvent, UserState, UserStatus,
     generate_credentials, next_reset_at,
 };

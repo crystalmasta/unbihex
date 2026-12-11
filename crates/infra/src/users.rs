@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use panel_app::events::Envelope;
 use panel_app::ports::{UserQuery, UserRepo, UserSort};
 use panel_kernel::{AdminId, Bytes, PlanId, ResetStrategy, UnixTime, UserId, Username};
-use panel_subscribers::{Credential, Protocol, QueuedPlan, QuotaUsage, User, UserState, UserStatus};
+use panel_subscribers::{Credential, Protocol, QueuedPlan, QuotaUsage, Reminder, ReminderKind, User, UserState, UserStatus};
 use sqlx::SqlitePool;
 
 use crate::{next_id, write_events};
@@ -13,7 +13,7 @@ use crate::{next_id, write_events};
 pub struct SqliteUsers(pub SqlitePool);
 
 /// Every column of `users`, in [`Row`]'s order.
-const COLUMNS: &str = "id, username, owner_id, status, plan_id, data_limit, reset_strategy, expire_at, on_hold_duration, on_hold_until, device_limit, ip_limit, note, telegram_id, used_traffic, lifetime_traffic, traffic_reset_at, online_at, created_at, updated_at";
+const COLUMNS: &str = "id, username, owner_id, status, plan_id, data_limit, reset_strategy, expire_at, on_hold_duration, on_hold_until, device_limit, ip_limit, note, telegram_id, used_traffic, lifetime_traffic, traffic_reset_at, online_at, created_at, updated_at, auto_delete_days, status_at";
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -37,6 +37,15 @@ struct Row {
     online_at: Option<i64>,
     created_at: i64,
     updated_at: i64,
+    auto_delete_days: Option<i64>,
+    status_at: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct ReminderRow {
+    kind: String,
+    threshold: i64,
+    at: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -74,7 +83,7 @@ fn order_by(sort: UserSort) -> &'static str {
 /// `Protocol::parse(..).context("stored protocol")?` for each credential, `Bytes::new(..)?` for
 /// `used_traffic`/`lifetime_traffic` and `.transpose()?` for `data_limit`, ids wrapped in
 /// `AdminId`/`PlanId`/`UserId`, times in `UnixTime`.
-fn restore(r: Row, credentials: Vec<CredentialRow>, queue: Vec<QueueRow>) -> Result<User> {
+fn restore(r: Row, credentials: Vec<CredentialRow>, queue: Vec<QueueRow>, reminders: Vec<ReminderRow>) -> Result<User> {
     let state = UserState {
         id: UserId(r.id),
         username: Username::new(&r.username).context("stored user name")?,
@@ -90,6 +99,12 @@ fn restore(r: Row, credentials: Vec<CredentialRow>, queue: Vec<QueueRow>) -> Res
         ip_limit: r.ip_limit,
         note: r.note,
         telegram_id: r.telegram_id,
+        auto_delete_days: r.auto_delete_days,
+        status_at: UnixTime(r.status_at),
+        reminded: reminders
+            .into_iter()
+            .map(|m| Ok(Reminder { kind: ReminderKind::parse(&m.kind).context("stored reminder kind")?, threshold: m.threshold, at: UnixTime(m.at) }))
+            .collect::<Result<_>>()?,
         used: Bytes::new(r.used_traffic)?,
         lifetime: Bytes::new(r.lifetime_traffic)?,
         traffic_reset_at: UnixTime(r.traffic_reset_at),
@@ -128,7 +143,11 @@ impl SqliteUsers {
             .bind(r.id)
             .fetch_all(&self.0)
             .await?;
-        restore(r, credentials, queue)
+        let reminders = sqlx::query_as::<_, ReminderRow>("SELECT kind, threshold, at FROM user_reminders WHERE user_id = ? ORDER BY kind")
+            .bind(r.id)
+            .fetch_all(&self.0)
+            .await?;
+        restore(r, credentials, queue, reminders)
     }
 }
 
@@ -189,13 +208,14 @@ impl UserRepo for SqliteUsers {
         let mut tx = self.0.begin().await?;
         let s = user.state();
         sqlx::query(&format!(
-            "INSERT INTO users ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
+            "INSERT INTO users ({COLUMNS}, next_reset_at, delete_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
              username = excluded.username, owner_id = excluded.owner_id, status = excluded.status, plan_id = excluded.plan_id, \
              data_limit = excluded.data_limit, reset_strategy = excluded.reset_strategy, expire_at = excluded.expire_at, \
              on_hold_duration = excluded.on_hold_duration, on_hold_until = excluded.on_hold_until, device_limit = excluded.device_limit, \
              ip_limit = excluded.ip_limit, note = excluded.note, telegram_id = excluded.telegram_id, used_traffic = excluded.used_traffic, \
              lifetime_traffic = excluded.lifetime_traffic, traffic_reset_at = excluded.traffic_reset_at, \
-             online_at = excluded.online_at, updated_at = excluded.updated_at"
+             online_at = excluded.online_at, updated_at = excluded.updated_at, auto_delete_days = excluded.auto_delete_days, \
+             status_at = excluded.status_at, next_reset_at = excluded.next_reset_at, delete_at = excluded.delete_at"
         ))
             .bind(s.id.0)
             .bind(s.username.as_str())
@@ -217,6 +237,10 @@ impl UserRepo for SqliteUsers {
             .bind(s.online_at.map(|t| t.secs()))
             .bind(s.created_at.secs())
             .bind(s.updated_at.secs())
+            .bind(s.auto_delete_days)
+            .bind(s.status_at.secs())
+            .bind(user.next_reset_at().map(|t| t.secs()))
+            .bind(user.delete_at().map(|t| t.secs()))
             .execute(&mut *tx)
             .await?;
 
@@ -254,6 +278,17 @@ impl UserRepo for SqliteUsers {
             .bind(q.created_at.secs())
             .execute(&mut *tx)
             .await?;
+        }
+
+        sqlx::query("DELETE FROM user_reminders WHERE user_id = ?").bind(s.id.0).execute(&mut *tx).await?;
+        for m in &s.reminded {
+            sqlx::query("INSERT INTO user_reminders (user_id, kind, threshold, at) VALUES (?, ?, ?, ?)")
+                .bind(s.id.0)
+                .bind(m.kind.as_str())
+                .bind(m.threshold)
+                .bind(m.at.secs())
+                .execute(&mut *tx)
+                .await?;
         }
 
         write_events(&mut tx, events).await?;
@@ -336,11 +371,21 @@ impl UserRepo for SqliteUsers {
         Ok(users)
     }
 
+    async fn expiring(&self, now: UnixTime, until: UnixTime) -> Result<Vec<UserId>> {
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM users WHERE status = 'active' AND expire_at > ? AND expire_at <= ? ORDER BY id")
+            .bind(now.secs())
+            .bind(until.secs())
+            .fetch_all(&self.0)
+            .await?;
+        Ok(ids.into_iter().map(UserId).collect())
+    }
+
     async fn due(&self, now: UnixTime) -> Result<Vec<UserId>> {
         let ids: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM users WHERE (status = 'active' AND expire_at <= ?1) \
              OR (status = 'on_hold' AND on_hold_until <= ?1) \
              OR (status IN ('limited', 'expired') AND EXISTS (SELECT 1 FROM user_plans q WHERE q.user_id = users.id)) \
+             OR next_reset_at <= ?1 OR delete_at <= ?1 \
              ORDER BY id",
         )
         .bind(now.secs())

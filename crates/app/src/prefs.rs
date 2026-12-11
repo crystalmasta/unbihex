@@ -1,6 +1,7 @@
 //! Panel settings an owner changes in the admin UI (stored as JSON under `panel`): how
 //! subscriptions look to clients and what the portal offers.
 
+use panel_subscribers::ReminderRules;
 use serde::{Deserialize, Serialize};
 
 use crate::{Actor, App, AppError, AppResult};
@@ -26,6 +27,10 @@ pub struct PanelSettings {
     pub portal_link_login: bool,
     /// Users log into the portal with Telegram (needs the bot token and the users' `telegram_id`).
     pub portal_telegram_login: bool,
+    /// Remind users at these percents of their traffic used (1–99).
+    pub remind_usage_percent: Vec<i64>,
+    /// Remind users this many days before they expire (1–365).
+    pub remind_days_left: Vec<i64>,
 }
 
 impl Default for PanelSettings {
@@ -39,6 +44,8 @@ impl Default for PanelSettings {
             announcements: Vec::new(),
             portal_link_login: true,
             portal_telegram_login: false,
+            remind_usage_percent: vec![80, 95],
+            remind_days_left: vec![3, 1],
         }
     }
 }
@@ -60,7 +67,15 @@ impl PanelSettings {
         if self.profile_title.chars().count() > 100 || self.announcements.iter().any(|a| a.chars().count() > 2000) {
             return Err(AppError::invalid("Text too long"));
         }
+        let bad = |v: &[i64], range: std::ops::RangeInclusive<i64>| v.len() > 5 || v.iter().any(|x| !range.contains(x));
+        if bad(&self.remind_usage_percent, 1..=99) || bad(&self.remind_days_left, 1..=365) {
+            return Err(AppError::invalid("Reminders: at most 5 each, percents 1 to 99, days 1 to 365"));
+        }
         Ok(())
+    }
+
+    pub fn reminder_rules(&self) -> ReminderRules {
+        ReminderRules { usage_percent: self.remind_usage_percent.clone(), days_left: self.remind_days_left.clone() }
     }
 }
 

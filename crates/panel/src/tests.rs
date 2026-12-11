@@ -809,3 +809,134 @@ mod access {
         assert!(h.contains_key("retry-after"));
     }
 }
+
+/// Stage 5: traffic by day, scheduled resets, reminders and auto-delete, on a clock the test
+/// moves and a core whose traffic the test scripts.
+mod jobs {
+    use std::sync::{Arc, Mutex};
+
+    use anyhow::Result;
+    use async_trait::async_trait;
+    use panel_app::ports::{Core, CoreOnline, CoreTraffic, CoreUser};
+    use panel_kernel::testing::FixedClock;
+    use panel_network::InboundSpec;
+
+    use super::*;
+
+    const T: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+    const GB: u64 = 1 << 30;
+
+    /// A core that hands out the traffic the test puts in.
+    #[derive(Default)]
+    struct ScriptedCore {
+        traffic: Mutex<Vec<(String, u64, u64)>>,
+    }
+
+    #[async_trait]
+    impl Core for ScriptedCore {
+        async fn set_inbounds(&self, _: &[InboundSpec]) -> Result<()> {
+            Ok(())
+        }
+        async fn set_users(&self, _: &[CoreUser]) -> Result<()> {
+            Ok(())
+        }
+        async fn upsert_user(&self, _: &CoreUser) -> Result<()> {
+            Ok(())
+        }
+        async fn remove_user(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn take_traffic(&self) -> Result<CoreTraffic> {
+            Ok(CoreTraffic { seq: 0, items: std::mem::take(&mut *self.traffic.lock().unwrap()) })
+        }
+        async fn online(&self) -> Result<Vec<CoreOnline>> {
+            Ok(Vec::new())
+        }
+    }
+
+    async fn reminded(app: &Shared) -> Vec<i64> {
+        let items = app.outbox.pending("test-reminders", 1000).await.unwrap();
+        if let Some(last) = items.last() {
+            app.outbox.ack("test-reminders", last.id).await.unwrap();
+        }
+        items.iter().filter(|i| i.kind == "user.reminded").filter_map(|i| i.user.map(|u| u.0)).collect()
+    }
+
+    #[tokio::test]
+    async fn traffic_resets_reminds_and_auto_deletes() {
+        let pool = panel_infra::memory().await.unwrap();
+        let core = Arc::new(ScriptedCore::default());
+        let clock = Arc::new(FixedClock::at(T));
+        let app = crate::build_with_clock(&pool, "test-secret".into(), panel_app::Settings::default(), core.clone(), Vec::new(), clock.clone());
+        app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
+        let admin = panel_api::admin_router(app.clone());
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+
+        let (s, u) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({
+            "username": "daily", "data_limit": 10 * GB, "reset_strategy": "day",
+            "expire_at": T + 2 * DAY, "auto_delete_days": 1
+        })))
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{u}");
+        let id = u["id"].as_i64().unwrap();
+        assert_eq!((u["auto_delete_days"].as_i64(), u["next_reset_at"].as_i64(), u["delete_at"].as_i64()), (Some(1), Some(T + DAY), None));
+        reminded(&app).await;
+
+        // 8 GB of 10: the 80% reminder (and, two days before the end, the 3-days one), once.
+        core.traffic.lock().unwrap().push((id.to_string(), 6 * GB, 2 * GB));
+        app.collect_usage().await.unwrap();
+        assert_eq!(reminded(&app).await, vec![id, id]);
+        core.traffic.lock().unwrap().push((id.to_string(), 1, 0));
+        app.collect_usage().await.unwrap();
+        assert!(reminded(&app).await.is_empty(), "80% only once");
+
+        let (_, days) = call(&admin, "GET", &format!("/api/v1/users/{id}/usage?days=1"), Some(&t), None).await;
+        assert_eq!(days, json!([{ "date": "2027-01-15", "up": 6 * GB + 1, "down": 2 * GB }]));
+        let (_, total) = call(&admin, "GET", "/api/v1/usage?days=7", Some(&t), None).await;
+        assert_eq!(total.as_array().unwrap().len(), 1);
+        let (s, _) = call(&admin, "GET", "/api/v1/usage?days=0", Some(&t), None).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+
+        // A day later: the scheduled reset; one day left: the expiry reminder.
+        clock.advance(DAY);
+        assert_eq!(app.enforce_time().await.unwrap(), 1);
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let (_, u) = call(&admin, "GET", &format!("/api/v1/users/{id}"), Some(&t), None).await;
+        assert_eq!((u["used_traffic"].as_i64(), u["traffic_reset_at"].as_i64(), u["next_reset_at"].as_i64()), (Some(0), Some(T + DAY), Some(T + 2 * DAY)));
+        reminded(&app).await;
+        assert_eq!(app.remind_expiring().await.unwrap(), 1);
+        assert_eq!(reminded(&app).await, vec![id]);
+        assert_eq!(app.remind_expiring().await.unwrap(), 0, "once");
+
+        // Expired, then deleted a day later; its traffic stays in the panel totals.
+        clock.advance(DAY);
+        app.enforce_time().await.unwrap();
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let (_, u) = call(&admin, "GET", &format!("/api/v1/users/{id}"), Some(&t), None).await;
+        assert_eq!((u["status"].as_str(), u["status_at"].as_i64(), u["delete_at"].as_i64()), (Some("expired"), Some(T + 2 * DAY), Some(T + 3 * DAY)));
+        clock.advance(DAY - 1);
+        app.enforce_time().await.unwrap();
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        assert_eq!(call(&admin, "GET", &format!("/api/v1/users/{id}"), Some(&t), None).await.0, StatusCode::OK);
+        clock.advance(1);
+        app.enforce_time().await.unwrap();
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        assert_eq!(call(&admin, "GET", &format!("/api/v1/users/{id}"), Some(&t), None).await.0, StatusCode::NOT_FOUND);
+        let (_, total) = call(&admin, "GET", "/api/v1/usage?days=7", Some(&t), None).await;
+        assert_eq!(total[0]["up"].as_u64(), Some(6 * GB + 1));
+    }
+
+    #[tokio::test]
+    async fn reminder_settings_are_checked() {
+        let (admin, _, _) = app().await;
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let (_, mut s) = call(&admin, "GET", "/api/v1/settings", Some(&t), None).await;
+        assert_eq!((s["remind_usage_percent"].clone(), s["remind_days_left"].clone()), (json!([80, 95]), json!([3, 1])));
+        s["remind_usage_percent"] = json!([100]);
+        assert_eq!(call(&admin, "PUT", "/api/v1/settings", Some(&t), Some(s.clone())).await.0, StatusCode::BAD_REQUEST);
+        s["remind_usage_percent"] = json!([50]);
+        let (st, v) = call(&admin, "PUT", "/api/v1/settings", Some(&t), Some(s)).await;
+        assert_eq!((st, v["remind_usage_percent"].clone()), (StatusCode::OK, json!([50])));
+    }
+}

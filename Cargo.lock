@@ -3806,6 +3806,7 @@ name = "unbihex-panel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "clap",
@@ -3816,6 +3817,7 @@ dependencies = [
  "panel-iam",
  "panel-infra",
  "panel-kernel",
+ "panel-network",
  "rcgen",
  "rustls-pki-types",
  "serde_json",

@@ -122,6 +122,12 @@ pub struct UserState {
     pub note: Option<String>,
     /// Telegram account that may log into the portal.
     pub telegram_id: Option<i64>,
+    /// Days after the plan ran out (limited for good or expired) the user is deleted.
+    pub auto_delete_days: Option<i64>,
+    /// When the status last changed.
+    pub status_at: UnixTime,
+    /// Reminders sent whose condition still holds.
+    pub reminded: Vec<Reminder>,
     /// Since the last reset.
     pub used: Bytes,
     pub lifetime: Bytes,
@@ -150,6 +156,7 @@ pub struct NewUser {
     pub ip_limit: Option<i64>,
     pub note: Option<String>,
     pub telegram_id: Option<i64>,
+    pub auto_delete_days: Option<i64>,
     pub disabled: bool,
 }
 
@@ -165,6 +172,7 @@ pub struct UserChanges {
     pub note: Option<Option<String>>,
     /// Telegram account that may log into the portal.
     pub telegram_id: Option<Option<i64>>,
+    pub auto_delete_days: Option<Option<i64>>,
     /// `true` disables; `false` enables a disabled user (its status then follows the limits).
     pub disabled: Option<bool>,
 }
@@ -185,6 +193,54 @@ pub enum UserEvent {
     NextPlanStarted { user: UserId, plan: PlanId },
     /// The status changed by itself or as a result of another change; the core follows it.
     StatusChanged { user: UserId, from: UserStatus, to: UserStatus },
+    /// A threshold was reached: `threshold` is a percent of the traffic or days left.
+    Reminded { user: UserId, kind: ReminderKind, threshold: i64 },
+}
+
+/// What a reminder is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReminderKind {
+    /// Percent of the traffic limit used.
+    Usage,
+    /// Days left until expiry.
+    Expiry,
+}
+
+impl ReminderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Usage => "usage",
+            Self::Expiry => "expiry",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ReminderKind> {
+        [Self::Usage, Self::Expiry].into_iter().find(|v| v.as_str() == s)
+    }
+
+    /// Whether a reminder sent at threshold `sent` already says what one at `t` would: more
+    /// traffic used, or fewer days left.
+    fn covers(self, sent: i64, t: i64) -> bool {
+        match self {
+            Self::Usage => sent >= t,
+            Self::Expiry => sent <= t,
+        }
+    }
+}
+
+/// A reminder that was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reminder {
+    pub kind: ReminderKind,
+    pub threshold: i64,
+    pub at: UnixTime,
+}
+
+/// When users are reminded: percents of the traffic used and days left. Empty: never.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReminderRules {
+    pub usage_percent: Vec<i64>,
+    pub days_left: Vec<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -227,7 +283,7 @@ impl User {
     /// status follows the limits. A plan, when given, overrides the limits of `n`. The only
     /// event is `Created`.
     pub fn create(n: NewUser, plan: Option<&PlanTerms>, credentials: Vec<Credential>, now: UnixTime) -> Result<User, UserError> {
-        check_limits(&[n.device_limit, n.ip_limit, n.on_hold_duration])?;
+        check_limits(&[n.device_limit, n.ip_limit, n.on_hold_duration, n.auto_delete_days])?;
         let status = if n.disabled {
             UserStatus::Disabled
         } else if n.on_hold_duration.is_some() {
@@ -251,6 +307,9 @@ impl User {
                 ip_limit: n.ip_limit,
                 note: n.note,
                 telegram_id: n.telegram_id,
+                auto_delete_days: n.auto_delete_days,
+                status_at: now,
+                reminded: Vec::new(),
                 used: Bytes::ZERO,
                 lifetime: Bytes::ZERO,
                 traffic_reset_at: now,
@@ -316,17 +375,23 @@ impl User {
         to
     }
 
-    fn set_status(&mut self, to: UserStatus) {
+    fn set_status(&mut self, to: UserStatus, now: UnixTime) {
         let from = self.s.status;
         if from != to {
             self.s.status = to;
+            self.s.status_at = now;
             self.events.push(UserEvent::StatusChanged { user: self.s.id, from, to });
         }
     }
 
+    /// Follows the limits; reminders whose condition no longer holds are forgotten, so they
+    /// come again (after a reset or an extension, say).
     fn refresh_status(&mut self, now: UnixTime) {
         let to = self.computed_status(now);
-        self.set_status(to);
+        self.set_status(to, now);
+        let mut kept = std::mem::take(&mut self.s.reminded);
+        kept.retain(|r| self.reminder_holds(r.kind, r.threshold, now));
+        self.s.reminded = kept;
     }
 
     fn touch(&mut self, now: UnixTime) {
@@ -363,7 +428,7 @@ impl User {
 
     /// Applies a person's changes; returns the names of the changed fields.
     pub fn change(&mut self, c: &UserChanges, now: UnixTime) -> Result<Vec<&'static str>, UserError> {
-        check_limits(&[c.device_limit.flatten(), c.ip_limit.flatten()])?;
+        check_limits(&[c.device_limit.flatten(), c.ip_limit.flatten(), c.auto_delete_days.flatten()])?;
         let mut fields = Vec::new();
         if let Some(o) = c.owner
             && self.s.owner != Some(o)
@@ -395,15 +460,19 @@ impl User {
             self.s.telegram_id = v;
             fields.push("telegram_id");
         }
+        if let Some(v) = c.auto_delete_days {
+            self.s.auto_delete_days = v;
+            fields.push("auto_delete_days");
+        }
         if let Some(v) = &c.note {
             self.s.note = v.clone();
             fields.push("note");
         }
         match c.disabled {
-            Some(true) => self.set_status(UserStatus::Disabled),
+            Some(true) => self.set_status(UserStatus::Disabled, now),
             Some(false) if self.s.status == UserStatus::Disabled => {
                 let to = self.status_if(UserStatus::Active, now);
-                self.set_status(to);
+                self.set_status(to, now);
             }
             _ => {}
         }
@@ -428,6 +497,76 @@ impl User {
     /// Whether the reset strategy says the counter is due to start over.
     pub fn reset_due(&self, now: UnixTime) -> bool {
         next_reset_at(self.s.reset, self.s.traffic_reset_at).is_some_and(|t| t <= now)
+    }
+
+    /// When the traffic resets next by the strategy.
+    pub fn next_reset_at(&self) -> Option<UnixTime> {
+        next_reset_at(self.s.reset, self.s.traffic_reset_at)
+    }
+
+    /// The reset the strategy schedules, when due. The new period starts at the scheduled time
+    /// (so periods do not drift), or at `now` when more than one period was missed.
+    pub fn reset_on_schedule(&mut self, now: UnixTime) -> bool {
+        let Some(at) = self.next_reset_at().filter(|t| *t <= now) else { return false };
+        let anchor = if next_reset_at(self.s.reset, at).is_some_and(|t| t <= now) { now } else { at };
+        self.reset_traffic(now);
+        self.s.traffic_reset_at = anchor;
+        true
+    }
+
+    /// When the user is to be deleted: `auto_delete_days` after the plan ran out for good —
+    /// expired, or limited with no reset to come — and with no plan queued.
+    pub fn delete_at(&self) -> Option<UnixTime> {
+        let ran_out = match self.s.status {
+            UserStatus::Expired => true,
+            UserStatus::Limited => self.s.reset == ResetStrategy::NoReset,
+            _ => false,
+        };
+        if !ran_out || !self.s.queue.is_empty() {
+            return None;
+        }
+        self.s.auto_delete_days.map(|d| self.s.status_at.plus_days(d))
+    }
+
+    pub fn delete_due(&self, now: UnixTime) -> bool {
+        self.delete_at().is_some_and(|t| t <= now)
+    }
+
+    /// Whether the condition of a reminder holds at `now`, whatever the status.
+    fn reminder_holds(&self, kind: ReminderKind, threshold: i64, now: UnixTime) -> bool {
+        match kind {
+            ReminderKind::Usage => self
+                .s
+                .data_limit
+                .is_some_and(|l| l.get() > 0 && i128::from(self.s.used.get()) * 100 >= i128::from(threshold) * i128::from(l.get())),
+            ReminderKind::Expiry => self.s.expire_at.is_some_and(|e| e > now && e.secs() - now.secs() <= threshold.saturating_mul(UnixTime::DAY)),
+        }
+    }
+
+    /// Reminds an active user once per kind of the most pressing threshold reached, unless a
+    /// reminder sent before already said as much. True when a reminder was recorded.
+    pub fn remind(&mut self, rules: &ReminderRules, now: UnixTime) -> bool {
+        self.refresh_status(now);
+        if self.s.status != UserStatus::Active {
+            return false;
+        }
+        let mut any = false;
+        for (kind, list) in [(ReminderKind::Usage, &rules.usage_percent), (ReminderKind::Expiry, &rules.days_left)] {
+            let reached = list.iter().copied().filter(|t| self.reminder_holds(kind, *t, now));
+            let pressing = match kind {
+                ReminderKind::Usage => reached.max(),
+                ReminderKind::Expiry => reached.min(),
+            };
+            let Some(t) = pressing else { continue };
+            if self.s.reminded.iter().any(|r| r.kind == kind && kind.covers(r.threshold, t)) {
+                continue;
+            }
+            self.s.reminded.retain(|r| r.kind != kind);
+            self.s.reminded.push(Reminder { kind, threshold: t, at: now });
+            self.events.push(UserEvent::Reminded { user: self.s.id, kind, threshold: t });
+            any = true;
+        }
+        any
     }
 
     /// New secrets for every protocol; the old ones stop working.
@@ -468,8 +607,9 @@ impl User {
         self.s.expire_at = self.s.on_hold_duration.map(|d| now.plus_secs(d));
         self.s.on_hold_duration = None;
         self.s.on_hold_until = None;
+        self.s.traffic_reset_at = now;
         let to = self.status_if(UserStatus::Active, now);
-        self.set_status(to);
+        self.set_status(to, now);
         self.touch(now);
         true
     }
@@ -577,6 +717,7 @@ mod tests {
             ip_limit: None,
             note: None,
             telegram_id: None,
+            auto_delete_days: None,
             disabled: false,
         }
     }
@@ -815,6 +956,81 @@ mod tests {
         let mut u = user();
         u.record_usage(gb(10), NOW);
         assert_eq!((u.s.used, u.s.lifetime, u.s.online_at, u.status()), (gb(10), gb(10), Some(NOW), UserStatus::Limited));
+    }
+
+    #[test]
+    fn scheduled_resets_keep_their_rhythm() {
+        let mut u = with(user(), |s| (s.reset, s.used, s.status) = (ResetStrategy::Day, gb(10), UserStatus::Limited));
+        assert!(!u.reset_on_schedule(NOW.plus_secs(DAY - 1)));
+        assert!(u.reset_on_schedule(NOW.plus_secs(DAY + 25)));
+        assert_eq!((u.s.used, u.status(), u.s.traffic_reset_at), (Bytes::ZERO, UserStatus::Active, NOW.plus_days(1)), "the scheduled time");
+        assert_eq!(u.next_reset_at(), Some(NOW.plus_days(2)));
+        assert!(u.reset_on_schedule(NOW.plus_days(5)));
+        assert_eq!(u.s.traffic_reset_at, NOW.plus_days(5), "missed periods start over from now");
+        assert!(!with(user(), |s| s.used = gb(1)).reset_on_schedule(UnixTime(i64::MAX / 2)), "no_reset never resets");
+    }
+
+    #[test]
+    fn users_are_deleted_only_once_their_plan_ran_out_for_good() {
+        let ended = NOW.plus_days(10);
+        let mut u = with(user(), |s| s.auto_delete_days = Some(3));
+        assert_eq!(u.delete_at(), None, "active");
+        u.check_time(ended);
+        assert_eq!((u.status(), u.s.status_at), (UserStatus::Expired, ended));
+        assert_eq!(u.delete_at(), Some(ended.plus_days(3)));
+        assert!(!u.delete_due(ended.plus_days(3).plus_secs(-1)));
+        assert!(u.delete_due(ended.plus_days(3)));
+
+        u.queue_plan(1, PlanId(7), false, ended);
+        assert_eq!(u.delete_at(), None, "a plan is queued");
+
+        let limited = with(user(), |s| (s.auto_delete_days, s.status, s.status_at) = (Some(0), UserStatus::Limited, NOW));
+        assert_eq!(limited.delete_at(), Some(NOW));
+        let resets = with(limited, |s| s.reset = ResetStrategy::Month);
+        assert_eq!(resets.delete_at(), None, "the traffic comes back");
+        let off = with(user(), |s| (s.auto_delete_days, s.status) = (Some(0), UserStatus::Disabled));
+        assert_eq!(off.delete_at(), None);
+        assert_eq!(User::create(NewUser { auto_delete_days: Some(-1), ..new_user() }, None, Vec::new(), NOW).unwrap_err(), UserError::NegativeLimit);
+    }
+
+    fn reminded(events: &[UserEvent]) -> Vec<(ReminderKind, i64)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                UserEvent::Reminded { kind, threshold, .. } => Some((*kind, *threshold)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reminders_come_once_per_threshold_and_again_after_a_reset() {
+        let rules = ReminderRules { usage_percent: vec![80, 95], days_left: vec![3, 1] };
+        let mut u = user(); // 10 GB, expires in 10 days
+        assert!(!u.remind(&rules, NOW));
+
+        u.record_usage(Bytes::new(8 * GB).unwrap(), NOW);
+        assert!(u.remind(&rules, NOW));
+        assert!(!u.remind(&rules, NOW), "once");
+        u.record_usage(Bytes::new(GB + GB / 2).unwrap(), NOW); // 9.5 GB = 95%
+        assert!(u.remind(&rules, NOW));
+        assert_eq!(reminded(&u.take_events()), vec![(ReminderKind::Usage, 80), (ReminderKind::Usage, 95)]);
+
+        u.reset_traffic(NOW);
+        u.record_usage(gb(9).saturating_add(Bytes::new(GB / 2).unwrap()), NOW);
+        u.remind(&rules, NOW);
+        assert_eq!(reminded(&u.take_events()), vec![(ReminderKind::Usage, 95)], "the most pressing only, again after the reset");
+
+        let mut e = user();
+        e.remind(&rules, NOW.plus_days(9)); // 1 day left: skips 3
+        assert!(!e.remind(&rules, NOW.plus_days(9).plus_secs(60)));
+        e.add_days(30, NOW.plus_days(9));
+        assert!(e.s.reminded.is_empty(), "the extension forgets it");
+        e.remind(&rules, NOW.plus_days(37));
+        assert_eq!(reminded(&e.take_events()), vec![(ReminderKind::Expiry, 1), (ReminderKind::Expiry, 3)]);
+
+        let mut off = with(user(), |s| (s.used, s.status) = (gb(9), UserStatus::Disabled));
+        assert!(!off.remind(&rules, NOW), "only active users");
     }
 
     #[test]

@@ -98,6 +98,10 @@ pub fn user_view(u: &User) -> UserView {
         ip_limit: s.ip_limit,
         note: s.note.clone(),
         telegram_id: s.telegram_id,
+        auto_delete_days: s.auto_delete_days,
+        status_at: s.status_at.secs(),
+        next_reset_at: u.next_reset_at().map(|t| t.secs()),
+        delete_at: u.delete_at().map(|t| t.secs()),
         used_traffic: s.used.get(),
         lifetime_traffic: s.lifetime.get(),
         traffic_reset_at: s.traffic_reset_at.secs(),
@@ -210,6 +214,7 @@ pub fn user_input(b: UserCreateBody) -> NewUserInput {
         ip_limit: b.ip_limit,
         note: b.note,
         telegram_id: b.telegram_id,
+        auto_delete_days: b.auto_delete_days,
         disabled: b.disabled,
     }
 }
@@ -225,6 +230,7 @@ pub fn user_patch(b: UserPatchBody) -> UserPatchInput {
         ip_limit: b.ip_limit,
         note: b.note,
         telegram_id: b.telegram_id,
+        auto_delete_days: b.auto_delete_days,
         disabled: b.disabled,
     }
 }
@@ -255,5 +261,36 @@ pub fn bulk_action(b: BulkActionBody) -> BulkAction {
             plan: PlanId(plan_id),
             carry_over,
         },
+    }
+}
+
+/// `YYYY-MM-DD` of a UTC day number (days since 1970-01-01), by the civil-from-days formula.
+pub fn date_of_day(day: i64) -> String {
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub fn daily_view(d: &panel_app::ports::DailyUsage) -> DailyUsageView {
+    DailyUsageView { date: date_of_day(d.day), up: d.up, down: d.down }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::date_of_day;
+
+    #[test]
+    fn days_become_dates() {
+        assert_eq!(date_of_day(0), "1970-01-01");
+        assert_eq!(date_of_day(19_782), "2024-02-29");
+        assert_eq!(date_of_day(20_798), "2026-12-11");
+        assert_eq!(date_of_day(-1), "1969-12-31");
     }
 }
