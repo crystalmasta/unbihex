@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::dto::{self, DeviceView, LinkView, LinksView, PortalInfoView, PortalLinkBody, PortalLoginView, PortalMeView, SubInfoView, SubQuery};
 use crate::ratelimit::PeerIp;
-use crate::{ApiError, ApiResult, PortalAuth, Shared};
+use crate::{ApiResult, PortalAuth, Shared};
 
 pub fn routes() -> Router<Shared> {
     Router::new()

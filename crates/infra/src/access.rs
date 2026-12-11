@@ -1,6 +1,6 @@
 //! Subscription links, devices and portal sessions on SQLite.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use panel_app::ports::AccessRepo;
 use panel_kernel::{UnixTime, UserId};

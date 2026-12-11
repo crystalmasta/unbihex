@@ -1,7 +1,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, Utc};
-use panel_kernel::{UnixTime, Bytes};
+use chrono::DateTime;
+use panel_kernel::UnixTime;
 use serde_json::{Value, json};
 
 /// How a client reaches one inbound through one host.

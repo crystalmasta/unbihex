@@ -25,6 +25,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 [dev-dependencies]
+base64 = "0.22"
 http-body-util = "0.1"
 rcgen = "0.14"
 rustls-pki-types = "1"

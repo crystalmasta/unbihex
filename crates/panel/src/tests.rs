@@ -652,3 +652,160 @@ async fn hosts_belong_to_inbounds_and_go_with_them() {
     let (_, audit) = call(&admin, "GET", "/api/v1/audit?action=inbound.*", Some(&t), None).await;
     assert_eq!(audit["total"], 2, "create and delete");
 }
+
+// Stage 4: subscriptions and the portal.
+
+mod access {
+    use axum::http::HeaderMap;
+    use base64::Engine;
+
+    use super::*;
+
+    /// A GET with headers, from 10.0.0.1; status, headers and the body as text.
+    async fn get_raw(app: &Router, uri: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, String) {
+        let mut req = Request::builder().method("GET").uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let mut req = req.body(Body::empty()).unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([10, 0, 0, 1], 5000))));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let (status, h) = (resp.status(), resp.headers().clone());
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, h, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The owner's token and a user `alice` (device limit 1) behind a REALITY inbound with one host.
+    async fn setup(admin: &Router) -> (String, i64) {
+        let t = token(admin, OWNER.0, OWNER.1).await;
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let body = json!({ "tag": "main", "listen": "127.0.0.1", "port": port,
+            "security": { "type": "reality", "dest": "www.example.com:443", "server_names": ["www.example.com"] } });
+        let (_, inbound) = call(admin, "POST", "/api/v1/inbounds", Some(&t), Some(body)).await;
+        let host = json!({ "inbound_id": inbound["id"], "remark": "NL {USERNAME}", "address": "nl.example.com", "port": 443 });
+        assert_eq!(call(admin, "POST", "/api/v1/hosts", Some(&t), Some(host)).await.0, StatusCode::CREATED);
+        let (status, user) = call(admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "alice", "device_limit": 1, "data_limit": 5000 }))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        (t, user["id"].as_i64().unwrap())
+    }
+
+    async fn link_of(admin: &Router, t: &str, id: i64) -> String {
+        let (status, v) = call(admin, "GET", &format!("/api/v1/users/{id}/subscriptions"), Some(t), None).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        v["links"][0].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn subscriptions_carry_links_headers_and_count_devices() {
+        let (admin, public, _app) = app().await;
+        let (t, id) = setup(&admin).await;
+        let link = link_of(&admin, &t, id).await;
+        assert!(link.starts_with("/sub/") && link.len() == 5 + 32, "{link}");
+
+        let dev1 = [("user-agent", "v2rayNG/1.9"), ("x-hwid", "dev-1"), ("x-device-os", "Android"), ("x-device-model", "Pixel")];
+        let (status, h, body) = get_raw(&public, &link, &dev1).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(h["subscription-userinfo"], "upload=0; download=0; total=5000; expire=0");
+        assert_eq!(h["profile-title"], "base64:VW5iaWhleA==", "Unbihex");
+        assert_eq!(h["profile-update-interval"], "12");
+        assert_eq!(h["cache-control"], "no-store");
+        let links = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(body.trim()).unwrap()).unwrap();
+        assert!(links.starts_with("vless://") && links.contains("@nl.example.com:443?") && links.contains("security=reality") && links.ends_with("#NL%20alice"), "{links}");
+
+        let (status, h, body) = get_raw(&public, &format!("{link}?format=clash"), &dev1).await;
+        assert_eq!((status, h["content-type"].to_str().unwrap()), (StatusCode::OK, "text/yaml; charset=utf-8"));
+        assert!(body.starts_with("proxies:\n"));
+        let (_, h, body) = get_raw(&public, &link, &[("user-agent", "sing-box 1.11"), ("x-hwid", "dev-1")]).await;
+        assert!(h["content-type"].to_str().unwrap().starts_with("application/json"));
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["outbounds"][1]["server"], "nl.example.com");
+
+        // One device allowed: a second one is refused, the first keeps working.
+        let (status, _, _) = get_raw(&public, &link, &[("x-hwid", "dev-2")]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(get_raw(&public, &link, &dev1).await.0, StatusCode::OK);
+        let (_, devices) = call(&admin, "GET", &format!("/api/v1/users/{id}/devices"), Some(&t), None).await;
+        assert_eq!((devices[0]["os"].clone(), devices[0]["model"].clone()), (json!("Android"), json!("Pixel")));
+        assert!(devices[0].get("hwid").is_none(), "the hwid is not shown");
+
+        let (status, _, info) = get_raw(&public, &format!("{link}/info"), &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_str::<Value>(&info).unwrap()["username"], "alice");
+        assert_eq!(get_raw(&public, "/sub/not-a-real-token", &[]).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_portal_logs_in_with_the_link_and_reissues_it() {
+        let (admin, public, _app) = app().await;
+        let (t, id) = setup(&admin).await;
+        let link = link_of(&admin, &t, id).await;
+
+        let (status, v) = call(&public, "POST", "/portal/api/login", None, Some(json!({ "link": "https://x/sub/wrong" }))).await;
+        assert_eq!((status, v["error"].clone()), (StatusCode::UNAUTHORIZED, json!("invalid_link")));
+        let (status, v) = call(&public, "POST", "/portal/api/login", None, Some(json!({ "link": format!("https://sub.example.com{link}") }))).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let p = v["token"].as_str().unwrap().to_owned();
+
+        let (_, me) = call(&public, "GET", "/portal/api/me", Some(&p), None).await;
+        assert_eq!((me["username"].clone(), me["data_limit"].clone()), (json!("alice"), json!(5000)));
+        assert!(me.get("credentials").is_none() && me.get("note").is_none(), "only what the user needs");
+        assert_eq!(call(&admin, "GET", "/api/v1/me", Some(&p), None).await.0, StatusCode::UNAUTHORIZED, "a portal token is no admin token");
+        assert_eq!(call(&public, "GET", "/portal/api/me", Some(&t), None).await.0, StatusCode::UNAUTHORIZED, "an admin token is no portal token");
+
+        let (_, links) = call(&public, "GET", "/portal/api/subscription", Some(&p), None).await;
+        assert_eq!(links["links"][0], json!(link));
+        let (status, new) = call(&public, "POST", "/portal/api/subscription/reissue", Some(&p), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let new = new["link"].as_str().unwrap().to_owned();
+        assert_ne!(new, link);
+        assert_eq!(get_raw(&public, &link, &[]).await.0, StatusCode::NOT_FOUND, "the old link stopped working");
+        assert_eq!(get_raw(&public, &new, &[]).await.0, StatusCode::OK);
+
+        get_raw(&public, &new, &[("x-hwid", "phone")]).await;
+        let (_, devices) = call(&public, "GET", "/portal/api/devices", Some(&p), None).await;
+        let did = devices[0]["id"].as_i64().unwrap();
+        assert_eq!(call(&public, "DELETE", &format!("/portal/api/devices/{did}"), Some(&p), None).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(get_raw(&public, &new, &[("x-hwid", "laptop")]).await.0, StatusCode::OK, "the place is free again");
+
+        let (_, info) = call(&public, "GET", "/portal/api/info", None, None).await;
+        assert_eq!((info["link_login"].clone(), info["telegram_login"].clone()), (json!(true), json!(false)));
+        assert_eq!(call(&public, "POST", "/portal/api/logout", Some(&p), None).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(call(&public, "GET", "/portal/api/me", Some(&p), None).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn owners_set_how_subscriptions_look() {
+        let (admin, public, _app) = app().await;
+        let (t, id) = setup(&admin).await;
+        let (_, s) = call(&admin, "GET", "/api/v1/settings", Some(&t), None).await;
+        assert_eq!(s["profile_title"], "Unbihex");
+        let mut s2 = s.clone();
+        s2["subscription_url"] = json!("https://sub.example.com/");
+        s2["profile_title"] = json!("Мой VPN");
+        s2["support_url"] = json!("https://t.me/support");
+        let (status, saved) = call(&admin, "PUT", "/api/v1/settings", Some(&t), Some(s2)).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["subscription_url"], "https://sub.example.com", "the trailing slash goes");
+        let link = link_of(&admin, &t, id).await;
+        assert!(link.starts_with("https://sub.example.com/sub/"));
+        let path = link.trim_start_matches("https://sub.example.com");
+        let (_, h, _) = get_raw(&public, path, &[]).await;
+        assert_eq!(h["support-url"], "https://t.me/support");
+        assert_eq!(h["profile-title"], format!("base64:{}", base64::engine::general_purpose::STANDARD.encode("Мой VPN")));
+
+        let mut bad = s;
+        bad["subscription_url"] = json!("ftp://x");
+        assert_eq!(call(&admin, "PUT", "/api/v1/settings", Some(&t), Some(bad)).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_public_listener_limits_requests_per_address() {
+        let (_admin, _public, app) = app().await;
+        let public = panel_api::public_router(app, 3, false);
+        for _ in 0..3 {
+            assert_eq!(get_raw(&public, "/portal/api/info", &[]).await.0, StatusCode::OK);
+        }
+        let (status, h, _) = get_raw(&public, "/portal/api/info", &[]).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(h.contains_key("retry-after"));
+    }
+}
