@@ -1,6 +1,8 @@
 //! Use cases of the network context: inbounds and hosts (owners only). Every change is
 //! pushed to the core right away.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use panel_kernel::{HostId, InboundId};
 use panel_network::{Host, HostSpec, Inbound, InboundSpec, NetworkError, NetworkEvent, Security};
 
@@ -29,6 +31,11 @@ impl App {
     /// REALITY keys: an empty private key gets a fresh pair; a given private key gets its
     /// public key (a typed public key is never trusted); no short ids get one random id.
     fn fill_keys(&self, spec: &mut InboundSpec) -> AppResult<()> {
+        if let Security::Shadowsocks(s) = &mut spec.security
+            && s.server_key.trim().is_empty()
+        {
+            s.server_key = STANDARD.encode(panel_kernel::random_bytes::<32>(self.random.as_ref()));
+        }
         if let Security::Reality(r) = &mut spec.security {
             if r.short_ids.is_empty() {
                 let id: [u8; 4] = panel_kernel::random_bytes(self.random.as_ref());

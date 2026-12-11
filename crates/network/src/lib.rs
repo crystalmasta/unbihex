@@ -42,6 +42,8 @@ pub enum NetworkError {
     BadFingerprint,
     #[error("The traffic coefficient is 0 to 100000 per mille")]
     BadCoefficient,
+    #[error("Shadowsocks takes the shadowsocks security, and only it")]
+    ProtocolSecurity,
 }
 
 /// REALITY: TLS 1.3 that impersonates `dest` to everyone without the key.
@@ -66,10 +68,18 @@ pub struct Tls {
     pub key_file: String,
 }
 
+/// Shadowsocks 2022: the protocol is its own encryption; the server key (iPSK, 32 bytes,
+/// base64) goes into every client's password before the user's own key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shadowsocks {
+    pub server_key: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Security {
     Reality(Reality),
     Tls(Tls),
+    Shadowsocks(Shadowsocks),
 }
 
 /// What clients speak to an inbound after TLS or REALITY.
@@ -78,6 +88,8 @@ pub enum InboundProtocol {
     #[default]
     Vless,
     Trojan,
+    /// Shadowsocks 2022 (`2022-blake3-aes-256-gcm`), with [`Security::Shadowsocks`] only.
+    Shadowsocks,
 }
 
 impl InboundProtocol {
@@ -85,11 +97,12 @@ impl InboundProtocol {
         match self {
             Self::Vless => "vless",
             Self::Trojan => "trojan",
+            Self::Shadowsocks => "shadowsocks",
         }
     }
 
     pub fn parse(s: &str) -> Option<InboundProtocol> {
-        [Self::Vless, Self::Trojan].into_iter().find(|p| p.as_str() == s)
+        [Self::Vless, Self::Trojan, Self::Shadowsocks].into_iter().find(|p| p.as_str() == s)
     }
 }
 
@@ -150,6 +163,15 @@ impl InboundSpec {
                     return Err(NetworkError::NoTlsFiles);
                 }
             }
+            Security::Shadowsocks(s) => {
+                if !valid_key(&s.server_key) {
+                    return Err(NetworkError::BadKey);
+                }
+            }
+        }
+        // Shadowsocks goes with its own security and nothing else.
+        if (self.protocol == InboundProtocol::Shadowsocks) != matches!(self.security, Security::Shadowsocks(_)) {
+            return Err(NetworkError::ProtocolSecurity);
         }
         Ok(())
     }
@@ -359,5 +381,15 @@ mod tests {
         assert!(Host::create(HostId(1), h.clone(), UnixTime(1)).is_ok());
         assert_eq!(HostSpec { address: " ".into(), ..h.clone() }.validate(), Err(NetworkError::NoAddress));
         assert_eq!(HostSpec { port: Some(0), ..h }.validate(), Err(NetworkError::BadPort));
+    }
+
+    #[test]
+    fn shadowsocks_goes_with_its_own_security() {
+        let key = "SMBvXvMa7ntWVnDvL6YhSs9jK1SxzXAsBdW7Ds0O3Hk".to_owned();
+        let ss = InboundSpec { protocol: InboundProtocol::Shadowsocks, security: Security::Shadowsocks(Shadowsocks { server_key: key.clone() }), ..reality() };
+        assert_eq!(ss.validate(), Ok(()));
+        assert_eq!(InboundSpec { protocol: InboundProtocol::Vless, ..ss.clone() }.validate(), Err(NetworkError::ProtocolSecurity));
+        assert_eq!(InboundSpec { protocol: InboundProtocol::Shadowsocks, ..reality() }.validate(), Err(NetworkError::ProtocolSecurity));
+        assert_eq!(InboundSpec { security: Security::Shadowsocks(Shadowsocks { server_key: "short".into() }), ..ss }.validate(), Err(NetworkError::BadKey));
     }
 }

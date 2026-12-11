@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 fn wire_user(u: &CoreUser) -> WireUser {
-    WireUser { key: u.key.clone(), uuid: u.uuid.clone(), flow: u.flow.clone(), max_ips: u.max_ips, trojan: u.trojan.clone() }
+    WireUser { key: u.key.clone(), uuid: u.uuid.clone(), flow: u.flow.clone(), max_ips: u.max_ips, trojan: u.trojan.clone(), ss: u.ss.clone() }
 }
 
 /// A node's core over HTTPS.

@@ -1,13 +1,13 @@
 import { get, post, put, del } from '../api.js';
 import { h, clear, attempt, toast, modal, confirmDo, table, field, values, num } from '../ui.js';
 
-const SECURITY_TYPES = [['reality', 'REALITY'], ['tls', 'TLS']];
+const SECURITY_TYPES = [['reality', 'REALITY'], ['tls', 'TLS'], ['shadowsocks', 'Shadowsocks 2022 (без TLS)']];
 
 function inboundForm(i, onSave) {
   const sec = i.security || { type: 'reality', server_names: [] };
   const form = h('form.form',
     field('Тег', 'tag', { value: i.tag, required: true }),
-    field('Протокол', 'protocol', { options: [['vless', 'VLESS'], ['trojan', 'Trojan']], value: i.protocol || 'vless' }),
+    field('Протокол', 'protocol', { options: [['vless', 'VLESS'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks 2022']], value: i.protocol || 'vless' }),
     field('Адрес', 'listen', { value: i.listen || '0.0.0.0' }),
     field('Порт', 'port', { type: 'number', value: i.port ?? 443, required: true }),
     field('Тип', 'type', { options: SECURITY_TYPES, value: sec.type }),
@@ -16,6 +16,8 @@ function inboundForm(i, onSave) {
     field('Приватный ключ (пусто — создать)', 'private_key', { value: '' }),
     field('TLS сертификат (путь)', 'certificate_file', { value: sec.certificate_file ?? '' }),
     field('TLS ключ (путь)', 'key_file', { value: sec.key_file ?? '' }),
+    field('Ключ сервера Shadowsocks (пусто — создать)', 'server_key', { value: sec.server_key ?? '' }),
+    h('div.muted.wide', 'Для Shadowsocks 2022 выберите и протокол, и защиту «Shadowsocks 2022».'),
     field('Включён', 'enabled', { type: 'checkbox', value: i.enabled ?? true }),
     h('div.row.end.wide', h('button.primary', { type: 'submit' }, 'Сохранить')),
   );
@@ -30,7 +32,9 @@ function inboundForm(i, onSave) {
       enabled: v.enabled,
       security: v.type === 'reality'
         ? { type: 'reality', dest: v.dest, server_names: v.server_names.split(',').map((s) => s.trim()).filter(Boolean), private_key: v.private_key, short_ids: sec.short_ids || [] }
-        : { type: 'tls', certificate_file: v.certificate_file, key_file: v.key_file },
+        : v.type === 'shadowsocks'
+          ? { type: 'shadowsocks', server_key: v.server_key.trim() }
+          : { type: 'tls', certificate_file: v.certificate_file, key_file: v.key_file },
     });
   });
   return form;

@@ -517,6 +517,11 @@ pub enum SecurityBody {
         certificate_file: String,
         key_file: String,
     },
+    /// Shadowsocks 2022; an empty key: the panel makes one.
+    Shadowsocks {
+        #[serde(default)]
+        server_key: String,
+    },
 }
 
 /// Body of `POST /inbounds` and `PUT /inbounds/{id}` (the whole inbound).
@@ -540,6 +545,8 @@ pub struct InboundBody {
 pub enum SecurityView {
     Reality { dest: String, server_names: Vec<String>, public_key: String, short_ids: Vec<String> },
     Tls { certificate_file: String, key_file: String },
+    /// Clients have the server key in their password anyway.
+    Shadowsocks { server_key: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -817,6 +824,7 @@ pub enum ProtocolDto {
     #[default]
     Vless,
     Trojan,
+    Shadowsocks,
 }
 
 impl From<ProtocolDto> for panel_network::InboundProtocol {
@@ -824,6 +832,7 @@ impl From<ProtocolDto> for panel_network::InboundProtocol {
         match p {
             ProtocolDto::Vless => panel_network::InboundProtocol::Vless,
             ProtocolDto::Trojan => panel_network::InboundProtocol::Trojan,
+            ProtocolDto::Shadowsocks => panel_network::InboundProtocol::Shadowsocks,
         }
     }
 }

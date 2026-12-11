@@ -31,6 +31,9 @@ pub fn vless_config(spec: &InboundSpec) -> Result<VlessInboundConfig> {
                 "dest": r.dest, "server_names": r.server_names, "private_key": r.private_key, "short_ids": r.short_ids
             });
         }
+        Security::Shadowsocks(s) => {
+            v["server_key"] = serde_json::json!(s.server_key);
+        }
         Security::Tls(t) => {
             v["tls"] = serde_json::json!({ "certificate_file": t.certificate_file, "key_file": t.key_file });
         }
@@ -39,7 +42,7 @@ pub fn vless_config(spec: &InboundSpec) -> Result<VlessInboundConfig> {
 }
 
 fn user_spec(u: &CoreUser) -> UserSpec {
-    UserSpec { key: u.key.clone(), id: u.uuid.clone(), flow: u.flow.clone(), max_ips: u.max_ips, trojan: u.trojan.clone() }
+    UserSpec { key: u.key.clone(), id: u.uuid.clone(), flow: u.flow.clone(), max_ips: u.max_ips, trojan: u.trojan.clone(), ss: u.ss.clone() }
 }
 
 impl LocalCore {
@@ -165,7 +168,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_empty_core_starts_and_takes_users() {
         let core = LocalCore::start().await.unwrap();
-        let u = CoreUser { key: "7".into(), uuid: "6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6".into(), flow: String::new(), max_ips: None, trojan: Some("tpass".into()) };
+        let u = CoreUser { key: "7".into(), uuid: "6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6".into(), flow: String::new(), max_ips: None, trojan: Some("tpass".into()), ss: None };
         core.set_users(std::slice::from_ref(&u)).await.unwrap();
         core.remove_user("7").await.unwrap();
         core.remove_user("unknown").await.unwrap();

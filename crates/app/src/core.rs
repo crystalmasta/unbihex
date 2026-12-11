@@ -79,6 +79,7 @@ impl App {
             flow: self.settings.vless_flow.clone(),
             max_ips: s.ip_limit.and_then(|n| u32::try_from(n).ok()),
             trojan: s.credentials.iter().find(|c| c.protocol == Protocol::Trojan).map(|c| c.secret.clone()),
+            ss: s.credentials.iter().find(|c| c.protocol == Protocol::Shadowsocks).map(|c| c.secret.clone()),
         })
     }
 

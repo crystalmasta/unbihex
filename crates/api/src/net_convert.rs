@@ -10,33 +10,14 @@ use crate::dto::*;
 /// server_names, private_key, public_key: String::new(), short_ids })` (the app fills the public key),
 /// `SecurityBody::Tls { .. }` → `Security::Tls(Tls { certificate_file, key_file })`.
 pub fn inbound_spec(b: InboundBody) -> InboundSpec {
-    match b.security {
-        SecurityBody::Reality { dest, server_names, private_key, short_ids } => InboundSpec {
-            tag: b.tag,
-            protocol: b.protocol.into(),
-            listen: b.listen,
-            port: b.port,
-            security: Security::Reality(Reality {
-                dest,
-                server_names,
-                private_key,
-                public_key: String::new(),
-                short_ids,
-            }),
-            enabled: b.enabled,
-        },
-        SecurityBody::Tls { certificate_file, key_file } => InboundSpec {
-            tag: b.tag,
-            protocol: b.protocol.into(),
-            listen: b.listen,
-            port: b.port,
-            security: Security::Tls(Tls {
-                certificate_file,
-                key_file,
-            }),
-            enabled: b.enabled,
-        },
-    }
+    let security = match b.security {
+        SecurityBody::Reality { dest, server_names, private_key, short_ids } => {
+            Security::Reality(Reality { dest, server_names, private_key, public_key: String::new(), short_ids })
+        }
+        SecurityBody::Tls { certificate_file, key_file } => Security::Tls(Tls { certificate_file, key_file }),
+        SecurityBody::Shadowsocks { server_key } => Security::Shadowsocks(panel_network::Shadowsocks { server_key }),
+    };
+    InboundSpec { tag: b.tag, protocol: b.protocol.into(), listen: b.listen, port: b.port, security, enabled: b.enabled }
 }
 
 /// From `i.state()`: `s.id.0`, the spec's fields, `Security::Reality(r)` → `SecurityView::Reality { dest,
@@ -44,39 +25,26 @@ pub fn inbound_spec(b: InboundBody) -> InboundSpec {
 /// `SecurityView::Tls { .. }`, times `.secs()`.
 pub fn inbound_view(i: &Inbound) -> InboundView {
     let s = i.state();
-    let created_at = s.created_at.secs();
-    let updated_at = s.updated_at.secs();
-    match &s.spec.security {
-        Security::Reality(r) => InboundView {
-            id: s.id.0,
-            tag: s.spec.tag.clone(),
-            protocol: s.spec.protocol.as_str(),
-            listen: s.spec.listen.clone(),
-            port: s.spec.port,
-            security: SecurityView::Reality {
-                dest: r.dest.clone(),
-                server_names: r.server_names.clone(),
-                public_key: r.public_key.clone(),
-                short_ids: r.short_ids.clone(),
-            },
-            enabled: s.spec.enabled,
-            created_at,
-            updated_at,
+    let security = match &s.spec.security {
+        Security::Reality(r) => SecurityView::Reality {
+            dest: r.dest.clone(),
+            server_names: r.server_names.clone(),
+            public_key: r.public_key.clone(),
+            short_ids: r.short_ids.clone(),
         },
-        Security::Tls(t) => InboundView {
-            id: s.id.0,
-            tag: s.spec.tag.clone(),
-            protocol: s.spec.protocol.as_str(),
-            listen: s.spec.listen.clone(),
-            port: s.spec.port,
-            security: SecurityView::Tls {
-                certificate_file: t.certificate_file.clone(),
-                key_file: t.key_file.clone(),
-            },
-            enabled: s.spec.enabled,
-            created_at,
-            updated_at,
-        },
+        Security::Tls(t) => SecurityView::Tls { certificate_file: t.certificate_file.clone(), key_file: t.key_file.clone() },
+        Security::Shadowsocks(ss) => SecurityView::Shadowsocks { server_key: ss.server_key.clone() },
+    };
+    InboundView {
+        id: s.id.0,
+        tag: s.spec.tag.clone(),
+        protocol: s.spec.protocol.as_str(),
+        listen: s.spec.listen.clone(),
+        port: s.spec.port,
+        security,
+        enabled: s.spec.enabled,
+        created_at: s.created_at.secs(),
+        updated_at: s.updated_at.secs(),
     }
 }
 

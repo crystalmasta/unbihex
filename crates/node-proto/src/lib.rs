@@ -12,7 +12,7 @@
 
 pub mod tls;
 
-use panel_network::{InboundProtocol, InboundSpec, Reality, Security, Tls};
+use panel_network::{InboundProtocol, InboundSpec, Reality, Security, Shadowsocks, Tls};
 
 fn vless() -> String {
     "vless".into()
@@ -31,6 +31,7 @@ pub const DEFAULT_PORT: u16 = 62050;
 pub enum WireSecurity {
     Reality { dest: String, server_names: Vec<String>, private_key: String, public_key: String, short_ids: Vec<String> },
     Tls { certificate_file: String, key_file: String },
+    Shadowsocks { server_key: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +57,7 @@ impl From<&InboundSpec> for WireInbound {
                 short_ids: r.short_ids.clone(),
             },
             Security::Tls(t) => WireSecurity::Tls { certificate_file: t.certificate_file.clone(), key_file: t.key_file.clone() },
+            Security::Shadowsocks(s) => WireSecurity::Shadowsocks { server_key: s.server_key.clone() },
         };
         WireInbound { tag: s.tag.clone(), protocol: s.protocol.as_str().to_owned(), listen: s.listen.clone(), port: s.port, security, enabled: s.enabled }
     }
@@ -73,6 +75,7 @@ impl WireInbound {
                 short_ids: short_ids.clone(),
             }),
             WireSecurity::Tls { certificate_file, key_file } => Security::Tls(Tls { certificate_file: certificate_file.clone(), key_file: key_file.clone() }),
+            WireSecurity::Shadowsocks { server_key } => Security::Shadowsocks(Shadowsocks { server_key: server_key.clone() }),
         };
         let protocol = InboundProtocol::parse(&self.protocol).ok_or_else(|| anyhow::anyhow!("unknown protocol {}", self.protocol))?;
         let spec = InboundSpec { tag: self.tag.clone(), protocol, listen: self.listen.clone(), port: self.port, security, enabled: self.enabled };
@@ -90,6 +93,9 @@ pub struct WireUser {
     pub max_ips: Option<u32>,
     #[serde(default)]
     pub trojan: Option<String>,
+    /// Shadowsocks 2022 user key.
+    #[serde(default)]
+    pub ss: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

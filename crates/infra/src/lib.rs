@@ -328,6 +328,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Migration 12 rebuilds `inbounds`; the hosts of existing inbounds must survive it.
+    #[tokio::test]
+    async fn the_inbounds_rebuild_keeps_hosts() {
+        use sqlx::migrate::Migrator;
+        let url = format!("sqlite:file:mig{}?mode=memory&cache=shared", rand::random::<u64>());
+        let opts = SqliteConnectOptions::from_str(&url).unwrap().foreign_keys(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        let mut m: Migrator = sqlx::migrate!("./migrations");
+        let all = m.migrations.to_vec();
+        m.migrations = std::borrow::Cow::Owned(all.iter().filter(|x| x.version < 12).cloned().collect());
+        m.run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO inbounds (id, tag, listen, port, security, tls_certificate_file, tls_key_file, enabled, created_at, updated_at) VALUES (1, 'a', '0.0.0.0', 443, 'tls', 'c', 'k', 1, 0, 0)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO hosts (id, inbound_id, remark, address, enabled, created_at, updated_at) VALUES (5, 1, 'h', 'x.example', 1, 0, 0)").execute(&pool).await.unwrap();
+        m.migrations = std::borrow::Cow::Owned(all);
+        m.run(&pool).await.unwrap();
+        let hosts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hosts WHERE inbound_id = 1").fetch_one(&pool).await.unwrap();
+        assert_eq!(hosts, 1);
+        sqlx::query("DELETE FROM inbounds WHERE id = 1").execute(&pool).await.unwrap();
+        let hosts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hosts").fetch_one(&pool).await.unwrap();
+        assert_eq!(hosts, 0, "the cascade still works on the new table");
+    }
+
     #[tokio::test]
     async fn ids_never_repeat() {
         let pool = memory().await.unwrap();

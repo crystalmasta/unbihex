@@ -672,6 +672,77 @@ mod core_e2e {
         assert!(decoded.starts_with(&format!("trojan://{password}@tr.example.com:{port}?type=tcp&security=tls")), "{decoded}");
     }
 
+    /// Shadowsocks 2022: the panel makes the server key, the core serves the users' keys,
+    /// subscriptions give `ss://` with `iPSK:uPSK`; with `SINGBOX_BIN` set, sing-box carries
+    /// traffic through it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shadowsocks_users_go_through_the_core() {
+        use base64::Engine;
+        let (admin, public, app) = app().await;
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let port = free_port();
+        let body = json!({ "tag": "ss", "protocol": "shadowsocks", "listen": "127.0.0.1", "port": port, "security": { "type": "shadowsocks" } });
+        let (status, inbound) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{inbound}");
+        let server_key = inbound["security"]["server_key"].as_str().unwrap().to_owned();
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(&server_key).unwrap().len(), 32);
+        let bad = json!({ "tag": "bad", "protocol": "shadowsocks", "listen": "127.0.0.1", "port": port + 1,
+            "security": { "type": "tls", "certificate_file": "c", "key_file": "k" } });
+        assert_eq!(call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(bad)).await.0, StatusCode::BAD_REQUEST);
+        call(&admin, "POST", "/api/v1/hosts", Some(&t), Some(json!({ "inbound_id": inbound["id"], "remark": "SS", "address": "127.0.0.1" }))).await;
+        let (_, user) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "sasha" }))).await;
+        let id = user["id"].as_i64().unwrap();
+        let user_key = user["credentials"].as_array().unwrap().iter().find(|c| c["protocol"] == "shadowsocks").unwrap()["secret"].as_str().unwrap().to_owned();
+        app.pump_core().await.unwrap();
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok(), "the core listens");
+
+        let (_, links) = call(&admin, "GET", &format!("/api/v1/users/{id}/subscriptions"), Some(&t), None).await;
+        let token = links["links"][0].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+        let req = Request::builder().uri(format!("/sub/{token}?format=singbox")).body(Body::empty()).unwrap();
+        let body = public.clone().oneshot(req).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+        let sb: Value = serde_json::from_slice(&body).unwrap();
+        let ob = sb["outbounds"].as_array().unwrap().iter().find(|o| o["type"] == "shadowsocks").unwrap().clone();
+        assert_eq!(ob["password"].as_str(), Some(format!("{server_key}:{user_key}").as_str()));
+
+        let Some(bin) = std::env::var("SINGBOX_BIN").ok().filter(|p| !p.is_empty()) else { return };
+        let socks = free_port();
+        let dir = std::env::temp_dir().join(format!("panel-ss-sb-{}", rand_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut out = ob;
+        out["server_port"] = json!(port);
+        let config = json!({ "log": {"level": "warn"}, "inbounds": [{"type": "socks", "listen": "127.0.0.1", "listen_port": socks}], "outbounds": [out] });
+        std::fs::write(dir.join("c.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+        let mut child = std::process::Command::new(bin).arg("run").arg("-c").arg(dir.join("c.json")).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", socks)).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let echo = tcp_echo().await;
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", socks)).await.unwrap();
+        s.write_all(&[5, 1, 0]).await.unwrap();
+        let mut r2 = [0u8; 2];
+        s.read_exact(&mut r2).await.unwrap();
+        let std::net::SocketAddr::V4(v4) = echo else { panic!() };
+        let mut req = vec![5, 1, 0, 1];
+        req.extend_from_slice(&v4.ip().octets());
+        req.extend_from_slice(&v4.port().to_be_bytes());
+        s.write_all(&req).await.unwrap();
+        let mut rep = [0u8; 10];
+        s.read_exact(&mut rep).await.unwrap();
+        s.write_all(&[8u8; 600]).await.unwrap();
+        let mut back = vec![0u8; 600];
+        let got = tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back)).await;
+        let _ = child.kill();
+        let _ = child.wait();
+        got.unwrap().unwrap();
+        assert_eq!(back, vec![8u8; 600]);
+        app.collect_usage().await.unwrap();
+        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 1200);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Stage 7: a node over pinned HTTPS runs the inbounds and users the panel gives it; its
     /// traffic counts with the node's coefficient; a node with another certificate is refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

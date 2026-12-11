@@ -9,18 +9,22 @@ use serde_json::{Value, json};
 pub enum EntrySecurity {
     Reality { sni: String, fingerprint: String, public_key: String, short_id: String },
     Tls { sni: String, fingerprint: String },
+    /// Shadowsocks: no TLS.
+    None,
 }
 
 impl EntrySecurity {
     pub fn sni(&self) -> &str {
         match self {
             EntrySecurity::Reality { sni, .. } | EntrySecurity::Tls { sni, .. } => sni,
+            EntrySecurity::None => "",
         }
     }
     /// `None` when empty.
     pub fn fingerprint(&self) -> Option<&str> {
         match self {
             EntrySecurity::Reality { fingerprint, .. } | EntrySecurity::Tls { fingerprint, .. } => Some(fingerprint.as_str()).filter(|f| !f.is_empty()),
+            EntrySecurity::None => None,
         }
     }
 }
@@ -37,6 +41,9 @@ pub struct ShareEntry {
     pub flow: String,
     /// `Some`: a Trojan server with this password (`uuid` and `flow` are not used).
     pub trojan: Option<String>,
+    /// `Some`: a Shadowsocks 2022 server with this password, `iPSK:uPSK` (`uuid` and `flow`
+    /// are not used; the security is `None`).
+    pub ss: Option<String>,
     pub security: EntrySecurity,
 }
 
@@ -131,11 +138,22 @@ pub fn trojan_link(e: &ShareEntry, password: &str) -> String {
     format!("trojan://{}@{host}:{}?{}#{}", percent(password), e.port, query.join("&"), percent(&e.remark))
 }
 
-/// The share link of an entry: [`trojan_link`] for a Trojan server, else [`vless_link`].
+/// The Shadowsocks method of our servers.
+pub const SS_METHOD: &str = "2022-blake3-aes-256-gcm";
+
+/// `ss://{base64url(method:password)}@{host}:{port}#{remark}` (SIP002; IPv6 in brackets).
+pub fn ss_link(e: &ShareEntry, password: &str) -> String {
+    let host = if e.address.contains(':') { format!("[{}]", e.address) } else { e.address.clone() };
+    let userinfo = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{SS_METHOD}:{password}"));
+    format!("ss://{userinfo}@{host}:{}#{}", e.port, percent(&e.remark))
+}
+
+/// The share link of an entry: [`ss_link`], [`trojan_link`] or [`vless_link`].
 pub fn share_link(e: &ShareEntry) -> String {
-    match &e.trojan {
-        Some(p) => trojan_link(e, p),
-        None => vless_link(e),
+    match (&e.ss, &e.trojan) {
+        (Some(p), _) => ss_link(e, p),
+        (None, Some(p)) => trojan_link(e, p),
+        (None, None) => vless_link(e),
     }
 }
 
@@ -149,6 +167,9 @@ pub fn links_body(entries: &[ShareEntry]) -> String {
 /// "fingerprint": fingerprint}}}`, and for REALITY `"reality": {"enabled": true, "public_key": ..,
 /// "short_id": ..}` inside `"tls"`. An empty fingerprint leaves `"utls"` out.
 pub fn singbox_outbound(e: &ShareEntry) -> Value {
+    if let Some(password) = &e.ss {
+        return json!({ "type": "shadowsocks", "tag": e.remark, "server": e.address, "server_port": e.port, "method": SS_METHOD, "password": password });
+    }
     let mut tls = json!({
         "enabled": true,
         "server_name": e.security.sni(),
@@ -215,6 +236,9 @@ pub fn singbox_body(entries: &[ShareEntry]) -> String {
 /// "client-fingerprint": fingerprint}` (`flow` and `client-fingerprint` only when not empty), and for
 /// REALITY `"reality-opts": {"public-key": .., "short-id": ..}`.
 pub fn clash_proxy(e: &ShareEntry) -> Value {
+    if let Some(password) = &e.ss {
+        return json!({ "name": e.remark, "type": "ss", "server": e.address, "port": e.port, "cipher": SS_METHOD, "password": password, "udp": false });
+    }
     if let Some(password) = &e.trojan {
         let mut p = json!({
             "name": e.remark,
@@ -274,6 +298,14 @@ pub fn clash_body(entries: &[ShareEntry]) -> String {
 /// The Xray outbound of an entry (tag `proxy`): VLESS (`vnext`, with `flow`) or Trojan
 /// (`servers`), over TCP with REALITY (`realitySettings`) or TLS (`tlsSettings`).
 pub fn xray_outbound(e: &ShareEntry) -> Value {
+    if let Some(password) = &e.ss {
+        return json!({
+            "tag": "proxy",
+            "protocol": "shadowsocks",
+            "settings": { "servers": [{ "address": e.address, "port": e.port, "method": SS_METHOD, "password": password }] },
+            "streamSettings": { "network": "tcp", "security": "none" },
+        });
+    }
     let settings = match &e.trojan {
         Some(password) => json!({ "servers": [{ "address": e.address, "port": e.port, "password": password }] }),
         None => json!({ "vnext": [{ "address": e.address, "port": e.port, "users": [{ "id": e.uuid, "encryption": "none", "flow": e.flow }] }] }),
@@ -290,6 +322,7 @@ pub fn xray_outbound(e: &ShareEntry) -> Value {
             "security": "tls",
             "tlsSettings": { "serverName": sni, "fingerprint": fingerprint },
         }),
+        EntrySecurity::None => json!({ "network": "tcp", "security": "none" }),
     };
     json!({
         "tag": "proxy",
@@ -376,6 +409,7 @@ mod tests {
             uuid: UUID.into(),
             flow: "xtls-rprx-vision".into(),
             trojan: None,
+            ss: None,
             security: EntrySecurity::Reality { sni: "www.example.com".into(), fingerprint: "chrome".into(), public_key: "PUBKEY".into(), short_id: "0123abcd".into() },
         }
     }
@@ -388,6 +422,7 @@ mod tests {
             uuid: UUID.into(),
             flow: String::new(),
             trojan: None,
+            ss: None,
             security: EntrySecurity::Tls { sni: "vpn.example.com".into(), fingerprint: "firefox".into() },
         }
     }
@@ -509,5 +544,16 @@ mod tests {
         let second = &v[1]["outbounds"][0];
         assert_eq!((second["protocol"].as_str(), second["settings"]["servers"][0]["password"].as_str()), (Some("trojan"), Some("pw")));
         assert_eq!(second["streamSettings"]["tlsSettings"]["serverName"], "vpn.example.com");
+    }
+
+    #[test]
+    fn shadowsocks_entries_in_every_format() {
+        let e = ShareEntry { ss: Some("SERVER:USER".into()), security: EntrySecurity::None, ..tls() };
+        let link = share_link(&e);
+        assert_eq!(link, format!("ss://{}@[2001:db8::1]:8443#DE", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("2022-blake3-aes-256-gcm:SERVER:USER")));
+        let sb = singbox_outbound(&e);
+        assert_eq!((sb["type"].as_str(), sb["method"].as_str(), sb["password"].as_str()), (Some("shadowsocks"), Some(SS_METHOD), Some("SERVER:USER")));
+        assert_eq!(clash_proxy(&e)["cipher"], SS_METHOD);
+        assert_eq!(xray_outbound(&e)["settings"]["servers"][0]["password"], "SERVER:USER");
     }
 }

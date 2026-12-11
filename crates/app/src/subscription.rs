@@ -159,13 +159,20 @@ impl App {
                     sni: h.sni.clone().unwrap_or_else(|| h.address.clone()),
                     fingerprint: h.fingerprint.clone().unwrap_or_default(),
                 },
+                Security::Shadowsocks(_) => EntrySecurity::None,
             };
-            let trojan = match i.protocol {
-                InboundProtocol::Vless => None,
-                InboundProtocol::Trojan => match s.credentials.iter().find(|c| c.protocol == Protocol::Trojan) {
-                    Some(c) => Some(c.secret.clone()),
+            let secret = |p: Protocol| s.credentials.iter().find(|c| c.protocol == p).map(|c| c.secret.clone());
+            let (trojan, ss) = match (&i.protocol, &i.security) {
+                (InboundProtocol::Vless, _) => (None, None),
+                (InboundProtocol::Trojan, _) => match secret(Protocol::Trojan) {
+                    Some(p) => (Some(p), None),
                     None => continue,
                 },
+                (InboundProtocol::Shadowsocks, Security::Shadowsocks(server)) => match secret(Protocol::Shadowsocks) {
+                    Some(k) => (None, Some(format!("{}:{k}", server.server_key))),
+                    None => continue,
+                },
+                (InboundProtocol::Shadowsocks, _) => continue,
             };
             out.push(ShareEntry {
                 remark: formats::expand_remark(&h.remark, &vars),
@@ -174,6 +181,7 @@ impl App {
                 uuid: uuid.clone(),
                 flow: self.settings.vless_flow.clone(),
                 trojan,
+                ss,
                 security,
             });
         }

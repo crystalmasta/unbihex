@@ -201,6 +201,8 @@ pub struct CoreUser {
     pub max_ips: Option<u32>,
     /// Trojan password.
     pub trojan: Option<String>,
+    /// Shadowsocks 2022 user key (32 bytes, base64).
+    pub ss: Option<String>,
 }
 
 /// Traffic since the previous batch: `(key, up, down)`.

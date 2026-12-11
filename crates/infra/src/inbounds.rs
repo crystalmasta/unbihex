@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use panel_app::events::Envelope;
 use panel_app::ports::InboundRepo;
 use panel_kernel::{InboundId, UnixTime};
-use panel_network::{InboundProtocol, Inbound, InboundSpec, InboundState, Reality, Security, Tls};
+use panel_network::{InboundProtocol, Inbound, InboundSpec, InboundState, Reality, Security, Shadowsocks, Tls};
 use sqlx::SqlitePool;
 
 use crate::{next_id, write_events};
@@ -13,7 +13,7 @@ use crate::{next_id, write_events};
 pub struct SqliteInbounds(pub SqlitePool);
 
 /// Every column of `inbounds`, in [`Row`]'s order.
-const COLUMNS: &str = "id, tag, listen, port, security, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, tls_certificate_file, tls_key_file, enabled, created_at, updated_at, protocol";
+const COLUMNS: &str = "id, tag, listen, port, security, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, tls_certificate_file, tls_key_file, enabled, created_at, updated_at, protocol, ss_server_key";
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -33,6 +33,7 @@ struct Row {
     created_at: i64,
     updated_at: i64,
     protocol: String,
+    ss_server_key: Option<String>,
 }
 
 /// Row → `Inbound::restore(InboundState { id: InboundId(..), spec: InboundSpec { .. }, .. })`.
@@ -58,6 +59,7 @@ fn restore(r: Row) -> Result<Inbound> {
             certificate_file: r.tls_certificate_file.context("stored tls certificate file")?,
             key_file: r.tls_key_file.context("stored tls key file")?,
         }),
+        "shadowsocks" => Security::Shadowsocks(Shadowsocks { server_key: r.ss_server_key.context("stored shadowsocks server key")? }),
         other => bail!("stored security {}", other),
     };
     let spec = InboundSpec {
@@ -77,7 +79,7 @@ fn restore(r: Row) -> Result<Inbound> {
 /// … plus nothing else: `(security, dest, server_names, private_key, public_key, short_ids,
 /// certificate_file, key_file)`. REALITY fills its five (`server_names` and `short_ids` as
 /// `serde_json::to_string(&list)?`) and leaves the TLS two `None`; TLS the other way round.
-type SecurityColumns = (&'static str, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+type SecurityColumns = (&'static str, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
 
 fn security_columns(s: &Security) -> Result<SecurityColumns> {
     match s {
@@ -90,6 +92,7 @@ fn security_columns(s: &Security) -> Result<SecurityColumns> {
             Some(serde_json::to_string(&r.short_ids)?),
             None,
             None,
+            None,
         )),
         Security::Tls(t) => Ok((
             "tls",
@@ -100,7 +103,9 @@ fn security_columns(s: &Security) -> Result<SecurityColumns> {
             None,
             Some(t.certificate_file.clone()),
             Some(t.key_file.clone()),
+            None,
         )),
+        Security::Shadowsocks(s) => Ok(("shadowsocks", None, None, None, None, None, None, None, Some(s.server_key.clone()))),
     }
 }
 
@@ -143,15 +148,15 @@ impl InboundRepo for SqliteInbounds {
     /// `s.updated_at.secs()`; `.execute(&mut *tx)`; then `write_events(&mut tx, events).await?; tx.commit().await?;`.
     async fn save(&self, inbound: &Inbound, events: &[Envelope]) -> Result<()> {
         let s = inbound.state();
-        let (security, dest, names, private_key, public_key, short_ids, cert, key) = security_columns(&s.spec.security)?;
+        let (security, dest, names, private_key, public_key, short_ids, cert, key, ss_key) = security_columns(&s.spec.security)?;
         let mut tx = self.0.begin().await?;
         sqlx::query(&format!(
-            "INSERT INTO inbounds ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
+            "INSERT INTO inbounds ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
              tag = excluded.tag, listen = excluded.listen, port = excluded.port, security = excluded.security, \
              reality_dest = excluded.reality_dest, reality_server_names = excluded.reality_server_names, \
              reality_private_key = excluded.reality_private_key, reality_public_key = excluded.reality_public_key, \
              reality_short_ids = excluded.reality_short_ids, tls_certificate_file = excluded.tls_certificate_file, \
-             tls_key_file = excluded.tls_key_file, enabled = excluded.enabled, updated_at = excluded.updated_at, protocol = excluded.protocol"
+             tls_key_file = excluded.tls_key_file, enabled = excluded.enabled, updated_at = excluded.updated_at, protocol = excluded.protocol, ss_server_key = excluded.ss_server_key"
         ))
         .bind(s.id.0)
         .bind(&s.spec.tag)
@@ -169,6 +174,7 @@ impl InboundRepo for SqliteInbounds {
         .bind(s.created_at.secs())
         .bind(s.updated_at.secs())
         .bind(s.spec.protocol.as_str())
+        .bind(ss_key)
         .execute(&mut *tx)
         .await?;
         write_events(&mut tx, events).await?;
