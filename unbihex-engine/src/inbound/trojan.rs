@@ -181,6 +181,7 @@ mod tests {
                 flow: String::new(),
                 max_ips: None,
                 trojan: Some((*p).to_owned()),
+                ss: None,
             };
             r.upsert(spec).unwrap();
         }

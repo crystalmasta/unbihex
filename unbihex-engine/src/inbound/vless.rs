@@ -47,6 +47,8 @@ const CMD_MUX: u8 = 0x03;
 enum Security {
     Tls(Arc<ServerConfig>),
     Reality(Box<RealityServer>),
+    /// Shadowsocks 2022 is its own encryption.
+    Shadowsocks(Box<super::ss2022::SsServer>),
 }
 
 /// A configured VLESS server, ready to serve its listener.
@@ -62,6 +64,10 @@ pub struct VlessServer {
 /// users of the config join `users` (keyed by email, or by id without one).
 pub async fn bind(cfg: &VlessInboundConfig, users: Arc<UserRegistry>) -> Result<(TcpListener, VlessServer)> {
     let security = match (&cfg.tls, &cfg.reality) {
+        _ if cfg.protocol == ServerProtocol::Shadowsocks => {
+            let key = cfg.server_key.as_deref().ok_or_else(|| Error::config(format!("inbound {}: shadowsocks needs server_key", cfg.tag)))?;
+            Security::Shadowsocks(Box::new(super::ss2022::SsServer::new(key)?))
+        }
         (Some(tls), _) => Security::Tls(server_tls(&cfg.tag, tls)?),
         (None, Some(r)) => Security::Reality(Box::new(
             RealityServer::new(r)
@@ -76,7 +82,7 @@ pub async fn bind(cfg: &VlessInboundConfig, users: Arc<UserRegistry>) -> Result<
     };
     for u in &cfg.users {
         let key = if u.email.is_empty() { u.id.expose().to_owned() } else { u.email.clone() };
-        let spec = UserSpec { key, id: u.id.expose().to_owned(), flow: u.flow.clone(), max_ips: None, trojan: None };
+        let spec = UserSpec { key, id: u.id.expose().to_owned(), flow: u.flow.clone(), max_ips: None, trojan: None, ss: None };
         users.upsert(spec).map_err(|e| Error::config(format!("vless inbound {}: {e}", cfg.tag)))?;
     }
     let listener = TcpListener::bind(cfg.listen).await.map_err(|e| {
@@ -229,6 +235,13 @@ async fn accept(
     hello_wait: Duration,
 ) -> Result<Accepted> {
     let mut tls = match &server.security {
+        Security::Shadowsocks(ss) => {
+            let a = super::ss2022::accept(tcp, ss, &server.users).await?;
+            tracing::debug!("shadowsocks {peer}: {} -> {}", a.user.spec.key, a.target);
+            let sess = Session { network: Network::Tcp, source: Some(peer), target: a.target, inbound_tag: server.tag.clone(), sniffed: None };
+            let stream: BoxStream = Box::new(Counted::new(a.stream, a.user.clone()));
+            return Ok(Accepted::User(UserConn::Tcp(stream, sess), a.user));
+        }
         Security::Tls(cfg) => TlsRecordStream::accept(tcp, cfg.clone()).await?,
         Security::Reality(r) => match r.accept(tcp, hello_wait).await? {
             Handshake::Done(tls) => *tls,
@@ -515,7 +528,7 @@ mod tests {
 
     fn users() -> Vec<Arc<Entry>> {
         let r = UserRegistry::new();
-        let spec = |key: &str, id: &str, flow: &str| UserSpec { key: key.into(), id: id.into(), flow: flow.into(), max_ips: None, trojan: None };
+        let spec = |key: &str, id: &str, flow: &str| UserSpec { key: key.into(), id: id.into(), flow: flow.into(), max_ips: None, trojan: None, ss: None };
         r.replace(&[
             spec("a", "01010101-0101-0101-0101-010101010101", ""),
             spec("b", "02020202-0202-0202-0202-020202020202", FLOW_VISION),

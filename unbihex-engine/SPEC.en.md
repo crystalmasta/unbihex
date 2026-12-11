@@ -1494,3 +1494,10 @@ The programmatic interface of `Instance` with the `server` feature (`inbound/use
   flow of its own through the dispatcher, and replies name where they came from. Trojan has no response header;
   Trojan mux (0x7f) is not supported. Trojan users come only from the table (not from the config). Everything after
   the request header counts, UDP framing included.
+- **Shadowsocks 2022** (`inbound/ss2022.rs`): `"protocol": "shadowsocks"` and `server_key` (iPSK, 32 bytes base64)
+  instead of `tls`/`reality` — plain TCP, the protocol is its own encryption: SIP022 `2022-blake3-aes-256-gcm` with the
+  SIP023 identity header, so one port serves everyone. A user's key is `UserSpec::ss` (uPSK, 32 bytes base64, unique);
+  clients use the password `iPSK:uPSK`. A request older or newer than 30 seconds and a salt seen in the last minute
+  are refused (a salt is remembered only after the header authenticated). A failed handshake gets no answer: the
+  connection is read until the client closes it or the handshake times out. TCP only for now (Shadowsocks 2022 UDP is
+  not supported). Checked against sing-box 1.14.8 (`test_server/tests/ss2022_singbox.rs`).

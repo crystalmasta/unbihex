@@ -12,6 +12,8 @@ pub mod socks;
 mod socks_udp;
 pub mod tun;
 #[cfg(feature = "server")]
+pub(crate) mod ss2022;
+#[cfg(feature = "server")]
 mod trojan;
 #[cfg(feature = "server")]
 pub mod users;

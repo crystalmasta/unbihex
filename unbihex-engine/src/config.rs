@@ -75,6 +75,8 @@ fn default_log_level() -> String {
 /// An inbound, selected by its `type` field.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+// A config is read once; the size of its largest variant does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum InboundConfig {
     /// Captures all device traffic through a TUN interface.
     Tun(TunInboundConfig),
@@ -110,6 +112,9 @@ pub enum ServerProtocol {
     /// VLESS (TLS or REALITY, Vision, UDP, Mux.Cool).
     #[default]
     Vless,
+    /// Shadowsocks 2022 (`2022-blake3-aes-256-gcm`, TCP) with a user key each: plain TCP, no
+    /// `tls` or `reality`, `server_key` instead. Users come only from the live table.
+    Shadowsocks,
     /// Trojan (TCP and UDP). Users come only from the live table (`UserSpec::trojan`).
     Trojan,
 }
@@ -121,9 +126,12 @@ pub enum ServerProtocol {
 pub struct VlessInboundConfig {
     /// Inbound tag.
     pub tag: String,
-    /// `vless` (default) or `trojan`: the same listener, security and users.
+    /// `vless` (default), `trojan` or `shadowsocks`: the same listener and users.
     #[serde(default)]
     pub protocol: ServerProtocol,
+    /// Shadowsocks 2022: the server key (32 bytes, base64) clients put before their own.
+    #[serde(default)]
+    pub server_key: Option<String>,
     /// Address to listen on.
     pub listen: SocketAddr,
     /// Who may connect from the start; more come and go through `Instance::users`.
@@ -156,6 +164,15 @@ impl VlessInboundConfig {
                     self.tag, u.flow
                 )));
             }
+        }
+        if self.protocol == ServerProtocol::Shadowsocks {
+            if self.tls.is_some() || self.reality.is_some() || !self.users.is_empty() {
+                return Err(Error::config(format!("inbound {}: shadowsocks takes only server_key (users come from the live table)", self.tag)));
+            }
+            return match &self.server_key {
+                Some(k) => crate::inbound::ss2022::parse_key(k).map(drop).map_err(|e| Error::config(format!("inbound {}: {e}", self.tag))),
+                None => Err(Error::config(format!("inbound {}: shadowsocks needs server_key", self.tag))),
+            };
         }
         match (&self.tls, &self.reality) {
             (Some(_), None) => Ok(()),

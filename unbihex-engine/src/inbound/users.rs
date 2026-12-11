@@ -33,6 +33,8 @@ pub struct UserSpec {
     pub max_ips: Option<u32>,
     /// Trojan password; `None`: the user cannot use Trojan inbounds.
     pub trojan: Option<String>,
+    /// Shadowsocks 2022 user key (32 bytes, base64); `None`: no Shadowsocks inbounds.
+    pub ss: Option<String>,
 }
 
 /// Traffic of one user since the batch before.
@@ -74,6 +76,8 @@ pub(crate) struct Entry {
     pub(crate) vision: bool,
     /// hex(SHA-224(Trojan password)), as clients send it.
     pub(crate) trojan: Option<[u8; 56]>,
+    /// The Shadowsocks 2022 user key.
+    pub(crate) ss: Option<[u8; 32]>,
     up: AtomicU64,
     down: AtomicU64,
     /// Cancelled when the user is kicked or removed; connections watch it.
@@ -93,6 +97,7 @@ impl Entry {
         Ok(Entry {
             vision: !spec.flow.is_empty(),
             trojan: spec.trojan.as_deref().map(crate::outbound::trojan::password_hash),
+            ss: spec.ss.as_deref().map(super::ss2022::parse_key).transpose().map_err(|_| Error::config(format!("user {}: shadowsocks key is not 32 bytes of base64", spec.key)))?,
             uuid: *uuid.as_bytes(),
             spec,
             up: AtomicU64::new(0),
@@ -152,6 +157,8 @@ pub struct UserRegistry {
     table: ArcSwap<Vec<Arc<Entry>>>,
     /// Users by hex(SHA-224(Trojan password)), stored together with `table`.
     trojan: ArcSwap<HashMap<[u8; 56], Arc<Entry>>>,
+    /// Users by the identity of their Shadowsocks 2022 key, stored together with `table`.
+    ss: ArcSwap<HashMap<[u8; 16], Arc<Entry>>>,
     /// Serialises writers.
     write: Mutex<()>,
     /// Removed or replaced entries whose last bytes are not yet reported.
@@ -161,7 +168,7 @@ pub struct UserRegistry {
 
 impl Default for UserRegistry {
     fn default() -> Self {
-        UserRegistry { table: ArcSwap::from_pointee(Vec::new()), trojan: ArcSwap::from_pointee(HashMap::new()), write: Mutex::new(()), retired: Mutex::new(Vec::new()), seq: AtomicU64::new(0) }
+        UserRegistry { table: ArcSwap::from_pointee(Vec::new()), trojan: ArcSwap::from_pointee(HashMap::new()), ss: ArcSwap::from_pointee(HashMap::new()), write: Mutex::new(()), retired: Mutex::new(Vec::new()), seq: AtomicU64::new(0) }
     }
 }
 
@@ -173,6 +180,11 @@ impl UserRegistry {
 
     pub(crate) fn snapshot(&self) -> Arc<Vec<Arc<Entry>>> {
         self.table.load_full()
+    }
+
+    /// The user whose Shadowsocks 2022 key has this identity.
+    pub(crate) fn ss_user(&self, id: &[u8; 16]) -> Option<Arc<Entry>> {
+        self.ss.load().get(id).cloned()
     }
 
     /// The user whose Trojan password hashes to `hash`: one map lookup, however many users.
@@ -193,7 +205,7 @@ impl UserRegistry {
         let old = self.table.load_full();
         let by_key: HashMap<&str, &Arc<Entry>> = old.iter().map(|e| (e.spec.key.as_str(), e)).collect();
         let mut next = Vec::with_capacity(specs.len());
-        let (mut keys, mut ids, mut trojans) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let (mut keys, mut ids, mut trojans, mut sss) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         for spec in specs {
             let entry = match by_key.get(spec.key.as_str()) {
                 Some(e) if e.spec == *spec => (*e).clone(),
@@ -210,6 +222,11 @@ impl UserRegistry {
             {
                 return Err(Error::config(format!("user {}: trojan password used by another user", spec.key)));
             }
+            if let Some(k) = entry.ss
+                && sss.insert(super::ss2022::user_id(&k), ()).is_some()
+            {
+                return Err(Error::config(format!("user {}: shadowsocks key used by another user", spec.key)));
+            }
             next.push(entry);
         }
         let kept: std::collections::HashSet<*const Entry> = next.iter().map(Arc::as_ptr).collect();
@@ -221,8 +238,10 @@ impl UserRegistry {
             }
         }
         let index: HashMap<[u8; 56], Arc<Entry>> = next.iter().filter_map(|e| e.trojan.map(|h| (h, e.clone()))).collect();
+        let ss: HashMap<[u8; 16], Arc<Entry>> = next.iter().filter_map(|e| e.ss.map(|k| (super::ss2022::user_id(&k), e.clone()))).collect();
         self.table.store(Arc::new(next));
         self.trojan.store(Arc::new(index));
+        self.ss.store(Arc::new(ss));
         Ok(())
     }
 
@@ -357,7 +376,7 @@ mod tests {
     const B: &str = "0a1b2c3d-4e5f-4061-8273-8495a6b7c8d9";
 
     fn spec(key: &str, id: &str) -> UserSpec {
-        UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None }
+        UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None, ss: None }
     }
 
     fn entry(r: &UserRegistry, key: &str) -> Arc<Entry> {

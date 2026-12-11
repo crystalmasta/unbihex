@@ -354,7 +354,7 @@ async fn mux_of_a_vision_user_carries_udp_only() {
 const LIVE_USER: &str = "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9";
 
 fn live_spec(key: &str, id: &str) -> UserSpec {
-    UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None }
+    UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None, ss: None }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
