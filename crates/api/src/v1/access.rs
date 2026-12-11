@@ -21,30 +21,37 @@ pub fn routes() -> Router<Shared> {
 
 /// `app.user_subscriptions(&actor, UserId(id))` → `LinksView { links }`.
 async fn links(State(app): State<Shared>, Auth(actor): Auth, Path(id): Path<i64>) -> ApiResult<Json<LinksView>> {
-    todo!()
+    let links = app.user_subscriptions(&actor, UserId(id)).await?;
+    Ok(Json(LinksView { links }))
 }
 
 /// `app.reissue_subscription(&actor, UserId(id))` → `LinkView { link }`.
 async fn reissue(State(app): State<Shared>, Auth(actor): Auth, Path(id): Path<i64>) -> ApiResult<Json<LinkView>> {
-    todo!()
+    let link = app.reissue_subscription(&actor, UserId(id)).await?;
+    Ok(Json(LinkView { link }))
 }
 
 /// `app.user_devices(&actor, UserId(id))`, each through `dto::device_view`.
 async fn devices(State(app): State<Shared>, Auth(actor): Auth, Path(id): Path<i64>) -> ApiResult<Json<Vec<DeviceView>>> {
-    todo!()
+    let devices = app.user_devices(&actor, UserId(id)).await?;
+    let device_views = devices.into_iter().map(|d| dto::device_view(&d)).collect();
+    Ok(Json(device_views))
 }
 
 /// `app.delete_user_device(&actor, UserId(id), did)`; 204.
 async fn delete_device(State(app): State<Shared>, Auth(actor): Auth, Path((id, did)): Path<(i64, i64)>) -> ApiResult<StatusCode> {
-    todo!()
+    app.delete_user_device(&actor, UserId(id), did).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `app.get_panel_settings(&actor)`.
 async fn get_settings(State(app): State<Shared>, Auth(actor): Auth) -> ApiResult<Json<PanelSettings>> {
-    todo!()
+    let settings = app.get_panel_settings(&actor).await?;
+    Ok(Json(settings))
 }
 
 /// `app.set_panel_settings(&actor, b)`.
 async fn put_settings(State(app): State<Shared>, Auth(actor): Auth, Json(b): Json<PanelSettings>) -> ApiResult<Json<PanelSettings>> {
-    todo!()
+    let settings = app.set_panel_settings(&actor, b).await?;
+    Ok(Json(settings))
 }
