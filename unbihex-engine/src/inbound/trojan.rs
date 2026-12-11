@@ -182,6 +182,7 @@ mod tests {
                 max_ips: None,
                 trojan: Some((*p).to_owned()),
                 ss: None,
+                vmess: None,
             };
             r.upsert(spec).unwrap();
         }

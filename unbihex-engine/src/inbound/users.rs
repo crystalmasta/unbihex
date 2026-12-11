@@ -35,6 +35,8 @@ pub struct UserSpec {
     pub trojan: Option<String>,
     /// Shadowsocks 2022 user key (32 bytes, base64); `None`: no Shadowsocks inbounds.
     pub ss: Option<String>,
+    /// VMess UUID; `None`: no VMess inbounds.
+    pub vmess: Option<String>,
 }
 
 /// Traffic of one user since the batch before.
@@ -78,6 +80,8 @@ pub(crate) struct Entry {
     pub(crate) trojan: Option<[u8; 56]>,
     /// The Shadowsocks 2022 user key.
     pub(crate) ss: Option<[u8; 32]>,
+    /// VMess keys of `UserSpec::vmess`.
+    pub(crate) vmess: Option<super::vmess::VmessKeys>,
     up: AtomicU64,
     down: AtomicU64,
     /// Cancelled when the user is kicked or removed; connections watch it.
@@ -97,6 +101,12 @@ impl Entry {
         Ok(Entry {
             vision: !spec.flow.is_empty(),
             trojan: spec.trojan.as_deref().map(crate::outbound::trojan::password_hash),
+            vmess: spec
+                .vmess
+                .as_deref()
+                .map(|v| uuid::Uuid::parse_str(v).map(|u| super::vmess::VmessKeys::new(u.as_bytes())))
+                .transpose()
+                .map_err(|_| Error::config(format!("user {}: invalid vmess id", spec.key)))?,
             ss: spec.ss.as_deref().map(super::ss2022::parse_key).transpose().map_err(|_| Error::config(format!("user {}: shadowsocks key is not 32 bytes of base64", spec.key)))?,
             uuid: *uuid.as_bytes(),
             spec,
@@ -205,7 +215,7 @@ impl UserRegistry {
         let old = self.table.load_full();
         let by_key: HashMap<&str, &Arc<Entry>> = old.iter().map(|e| (e.spec.key.as_str(), e)).collect();
         let mut next = Vec::with_capacity(specs.len());
-        let (mut keys, mut ids, mut trojans, mut sss) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        let (mut keys, mut ids, mut trojans, mut sss, mut vmess) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         for spec in specs {
             let entry = match by_key.get(spec.key.as_str()) {
                 Some(e) if e.spec == *spec => (*e).clone(),
@@ -226,6 +236,11 @@ impl UserRegistry {
                 && sss.insert(super::ss2022::user_id(&k), ()).is_some()
             {
                 return Err(Error::config(format!("user {}: shadowsocks key used by another user", spec.key)));
+            }
+            if let Some(v) = &entry.vmess
+                && vmess.insert(v.cmd, ()).is_some()
+            {
+                return Err(Error::config(format!("user {}: vmess id used by another user", spec.key)));
             }
             next.push(entry);
         }
@@ -376,7 +391,7 @@ mod tests {
     const B: &str = "0a1b2c3d-4e5f-4061-8273-8495a6b7c8d9";
 
     fn spec(key: &str, id: &str) -> UserSpec {
-        UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None, ss: None }
+        UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None, ss: None, vmess: None }
     }
 
     fn entry(r: &UserRegistry, key: &str) -> Arc<Entry> {

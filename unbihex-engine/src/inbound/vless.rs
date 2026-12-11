@@ -55,6 +55,8 @@ enum Security {
 pub struct VlessServer {
     tag: String,
     protocol: ServerProtocol,
+    /// VMess auth IDs seen lately (replays are refused).
+    vmess_ids: super::vmess::AuthIdFilter,
     /// Shared by every VLESS inbound and changed while connections run (`users.rs`).
     users: Arc<UserRegistry>,
     security: Security,
@@ -82,7 +84,7 @@ pub async fn bind(cfg: &VlessInboundConfig, users: Arc<UserRegistry>) -> Result<
     };
     for u in &cfg.users {
         let key = if u.email.is_empty() { u.id.expose().to_owned() } else { u.email.clone() };
-        let spec = UserSpec { key, id: u.id.expose().to_owned(), flow: u.flow.clone(), max_ips: None, trojan: None, ss: None };
+        let spec = UserSpec { key, id: u.id.expose().to_owned(), flow: u.flow.clone(), max_ips: None, trojan: None, ss: None, vmess: None };
         users.upsert(spec).map_err(|e| Error::config(format!("vless inbound {}: {e}", cfg.tag)))?;
     }
     let listener = TcpListener::bind(cfg.listen).await.map_err(|e| {
@@ -96,6 +98,7 @@ pub async fn bind(cfg: &VlessInboundConfig, users: Arc<UserRegistry>) -> Result<
         VlessServer {
             tag: cfg.tag.clone(),
             protocol: cfg.protocol,
+            vmess_ids: Default::default(),
             users,
             security,
         },
@@ -251,6 +254,9 @@ async fn accept(
     if server.protocol == ServerProtocol::Trojan {
         return accept_trojan(server, tls, peer).await;
     }
+    if server.protocol == ServerProtocol::Vmess {
+        return accept_vmess(server, tls, peer).await;
+    }
     let users = server.users.snapshot();
     let req = read_request(&mut tls, &users).await?;
     let user = users[req.user].clone();
@@ -310,6 +316,24 @@ async fn accept(
                 UserConn::Tcp(stream, session(Network::Tcp))
             }
         }
+    };
+    Ok(Accepted::User(conn, user))
+}
+
+/// The VMess request after the handshake.
+async fn accept_vmess(server: &VlessServer, mut tls: TlsRecordStream, peer: SocketAddr) -> Result<Accepted> {
+    let req = super::vmess::read_request(&mut tls, &server.users, &server.vmess_ids).await?;
+    tls.set_bulk();
+    let user = req.user.clone();
+    let counted = Counted::new(tls, user.clone());
+    let sess = |network| Session { network, source: Some(peer), target: req.target.clone(), inbound_tag: server.tag.clone(), sniffed: None };
+    let conn = if req.command == super::vmess::CMD_UDP {
+        tracing::debug!("vmess {peer}: {} -> udp {}", user.spec.key, req.target);
+        UserConn::Udp(Box::new(super::vmess::VmessUdp::new(counted, &req)), sess(Network::Udp))
+    } else {
+        tracing::debug!("vmess {peer}: {} -> {}", user.spec.key, req.target);
+        let stream: BoxStream = Box::new(super::vmess::VmessStream::new(counted, &req));
+        UserConn::Tcp(stream, sess(Network::Tcp))
     };
     Ok(Accepted::User(conn, user))
 }
@@ -528,7 +552,7 @@ mod tests {
 
     fn users() -> Vec<Arc<Entry>> {
         let r = UserRegistry::new();
-        let spec = |key: &str, id: &str, flow: &str| UserSpec { key: key.into(), id: id.into(), flow: flow.into(), max_ips: None, trojan: None, ss: None };
+        let spec = |key: &str, id: &str, flow: &str| UserSpec { key: key.into(), id: id.into(), flow: flow.into(), max_ips: None, trojan: None, ss: None, vmess: None };
         r.replace(&[
             spec("a", "01010101-0101-0101-0101-010101010101", ""),
             spec("b", "02020202-0202-0202-0202-020202020202", FLOW_VISION),

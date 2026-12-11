@@ -115,6 +115,8 @@ pub enum ServerProtocol {
     /// Shadowsocks 2022 (`2022-blake3-aes-256-gcm`, TCP) with a user key each: plain TCP, no
     /// `tls` or `reality`, `server_key` instead. Users come only from the live table.
     Shadowsocks,
+    /// VMess AEAD (TCP and UDP) behind TLS or REALITY. Users come only from the live table.
+    Vmess,
     /// Trojan (TCP and UDP). Users come only from the live table (`UserSpec::trojan`).
     Trojan,
 }

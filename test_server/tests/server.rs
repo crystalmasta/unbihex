@@ -354,7 +354,7 @@ async fn mux_of_a_vision_user_carries_udp_only() {
 const LIVE_USER: &str = "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9";
 
 fn live_spec(key: &str, id: &str) -> UserSpec {
-    UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None, ss: None }
+    UserSpec { key: key.into(), id: id.into(), flow: String::new(), max_ips: None, trojan: None, ss: None, vmess: None }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -535,5 +535,73 @@ async fn trojan_users_reach_tcp_and_udp() {
     assert!(users.remove("tro"));
     let r = tokio::time::timeout(Duration::from_secs(5), t.read(&mut one)).await.expect("still open");
     assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
+    s.instance.shutdown().await;
+}
+
+/// VMess inbound: our own VMess client (Xray's wire format: masking and padding) through
+/// TLS to TCP and UDP echoes; a wrong id gets nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vmess_users_reach_tcp_and_udp() {
+    use std::sync::Arc;
+    use unbihex_engine::config::VmessConfig;
+    use unbihex_engine::net::SocketFactory;
+    use unbihex_engine::outbound::vmess::VmessOutbound;
+
+    let s = server().await;
+    let (echo, uecho) = (tcp_echo().await, udp_echo().await);
+    let port = free_port();
+    let cfg: VlessInboundConfig = serde_json::from_value(serde_json::json!({
+        "tag": "vmess-in", "protocol": "vmess", "listen": format!("127.0.0.1:{port}"),
+        "tls": {"certificate_file": s.files.0, "key_file": s.files.1}
+    }))
+    .unwrap();
+    s.instance.add_inbound(cfg).await.unwrap();
+    let users = s.instance.users();
+    const VMESS_ID: &str = "51111111-2222-4333-8444-555555555555";
+    users.upsert(UserSpec { vmess: Some(VMESS_ID.into()), ..live_spec("vm", "41111111-2222-4333-8444-555555555555") }).unwrap();
+    users.take_traffic();
+
+    let client = |id: &str, security: &str| {
+        let cfg: VmessConfig = serde_json::from_value(serde_json::json!({
+            "tag": "vm", "server": "vless.test", "port": port, "uuid": id, "security": security,
+            "tls": {"enabled": true, "sni": "vless.test"}
+        }))
+        .unwrap();
+        let ep = ServerEndpoint { host: "vless.test".into(), port, addrs: vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))], via: None };
+        VmessOutbound::new(&cfg, ep, Arc::new(SocketFactory::default())).unwrap().with_extra_roots(&cfg, vec![s.cert.clone()]).unwrap()
+    };
+    for security in ["aes-128-gcm", "chacha20-poly1305"] {
+        let ob = client(VMESS_ID, security);
+        let st = ob.connect_tcp(&session(echo)).await.unwrap();
+        let (mut r, mut w) = tokio::io::split(st);
+        let data: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let writer = tokio::spawn(async move {
+            w.write_all(&sent).await.unwrap();
+            w.flush().await.unwrap();
+            w
+        });
+        let mut back = vec![0u8; data.len()];
+        tokio::time::timeout(Duration::from_secs(10), r.read_exact(&mut back)).await.expect(security).unwrap();
+        assert!(back == data, "{security}: echoed bytes differ");
+        drop(writer.await.unwrap());
+    }
+
+    let ob = client(VMESS_ID, "aes-128-gcm");
+    let flow = ob.connect_udp(&udp_session(uecho)).await.unwrap();
+    flow.send(b"ping-udp").await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = tokio::time::timeout(Duration::from_secs(10), flow.recv(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(&buf[..n], b"ping-udp");
+
+    let stranger = client("61111111-2222-4333-8444-555555555555", "aes-128-gcm");
+    if let Ok(mut st) = stranger.connect_tcp(&session(echo)).await {
+        let _ = st.write_all(b"x").await;
+        let mut one = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_secs(5), st.read(&mut one)).await.expect("no answer");
+        assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
+    }
+    let total: u64 = users.take_traffic().items.iter().filter(|i| i.key == "vm").map(|i| i.up).sum();
+    assert!(total > 100_000, "counted {total}");
     s.instance.shutdown().await;
 }

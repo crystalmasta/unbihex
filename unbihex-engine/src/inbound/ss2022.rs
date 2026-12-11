@@ -383,6 +383,7 @@ mod tests {
             max_ips: None,
             trojan: None,
             ss: Some(STANDARD.encode(UPSK)),
+            vmess: None,
         })
         .unwrap();
         r

@@ -51,10 +51,10 @@ pub const CMD_TCP: u8 = 0x01;
 pub const CMD_UDP: u8 = 0x02;
 
 const VERSION: u8 = 1;
-const OPT_CHUNK_STREAM: u8 = 0x01;
-const OPT_CHUNK_MASKING: u8 = 0x04;
-const OPT_GLOBAL_PADDING: u8 = 0x08;
-const TAG: usize = 16;
+pub(crate) const OPT_CHUNK_STREAM: u8 = 0x01;
+pub(crate) const OPT_CHUNK_MASKING: u8 = 0x04;
+pub(crate) const OPT_GLOBAL_PADDING: u8 = 0x08;
+pub(crate) const TAG: usize = 16;
 /// Xray's buffer (8 KiB) less the length, the tag and the largest padding.
 const MAX_CHUNK: usize = 8192 - 2 - TAG - 64;
 /// How long the header waits for the first payload to ride along (Xray: 100 ms,
@@ -94,7 +94,7 @@ impl Security {
         }
     }
 
-    fn id(self) -> u8 {
+    pub(crate) fn id(self) -> u8 {
         match self {
             Security::Aes128Gcm => 3,
             Security::Chacha20Poly1305 => 4,
@@ -128,7 +128,7 @@ fn nested_hmac(keys: &[&[u8]], data: &[u8]) -> Vec<u8> {
 }
 
 /// Xray's `vmess/aead.KDF`.
-fn kdf(key: &[u8], path: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn kdf(key: &[u8], path: &[&[u8]]) -> [u8; 32] {
     let mut keys: Vec<&[u8]> = vec![b"VMess AEAD KDF"];
     keys.extend_from_slice(path);
     let mut out = [0u8; 32];
@@ -136,23 +136,23 @@ fn kdf(key: &[u8], path: &[&[u8]]) -> [u8; 32] {
     out
 }
 
-fn kdf16(key: &[u8], path: &[&[u8]]) -> [u8; 16] {
+pub(crate) fn kdf16(key: &[u8], path: &[&[u8]]) -> [u8; 16] {
     let mut out = [0u8; 16];
     out.copy_from_slice(&kdf(key, path)[..16]);
     out
 }
 
-fn kdf12(key: &[u8], path: &[&[u8]]) -> [u8; 12] {
+pub(crate) fn kdf12(key: &[u8], path: &[&[u8]]) -> [u8; 12] {
     let mut out = [0u8; 12];
     out.copy_from_slice(&kdf(key, path)[..12]);
     out
 }
 
-fn gcm(key: &[u8; 16]) -> Aes128Gcm {
+pub(crate) fn gcm(key: &[u8; 16]) -> Aes128Gcm {
     Aes128Gcm::new(key.into())
 }
 
-fn seal(key: &[u8; 16], nonce: &[u8; 12], aad: &[u8], data: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn seal(key: &[u8; 16], nonce: &[u8; 12], aad: &[u8], data: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = data.to_vec();
     let tag = gcm(key)
         .encrypt_in_place_detached(nonce.into(), aad, &mut out)
@@ -161,7 +161,7 @@ fn seal(key: &[u8; 16], nonce: &[u8; 12], aad: &[u8], data: &[u8]) -> io::Result
     Ok(out)
 }
 
-fn open(key: &[u8; 16], nonce: &[u8; 12], sealed: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn open(key: &[u8; 16], nonce: &[u8; 12], sealed: &[u8]) -> io::Result<Vec<u8>> {
     let (data, tag) = sealed.split_at(sealed.len().saturating_sub(TAG));
     if tag.len() != TAG {
         return Err(bad("vmess: sealed data too short"));
@@ -174,7 +174,7 @@ fn open(key: &[u8; 16], nonce: &[u8; 12], sealed: &[u8]) -> io::Result<Vec<u8>> 
 }
 
 /// The user's command key: MD5(uuid || magic).
-fn cmd_key(uuid: &[u8; 16]) -> [u8; 16] {
+pub(crate) fn cmd_key(uuid: &[u8; 16]) -> [u8; 16] {
     let mut h = Md5::new();
     h.update(uuid);
     h.update(b"c48619fe-8f02-49e0-b9e9-edf763e17e21");

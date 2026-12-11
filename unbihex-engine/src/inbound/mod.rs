@@ -16,6 +16,8 @@ pub(crate) mod ss2022;
 #[cfg(feature = "server")]
 mod trojan;
 #[cfg(feature = "server")]
+pub(crate) mod vmess;
+#[cfg(feature = "server")]
 pub mod users;
 #[cfg(feature = "server")]
 pub mod vless;

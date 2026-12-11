@@ -1500,4 +1500,12 @@ The programmatic interface of `Instance` with the `server` feature (`inbound/use
   clients use the password `iPSK:uPSK`. A request older or newer than 30 seconds and a salt seen in the last minute
   are refused (a salt is remembered only after the header authenticated). A failed handshake gets no answer: the
   connection is read until the client closes it or the handshake times out. TCP only for now (Shadowsocks 2022 UDP is
-  not supported). Checked against sing-box 1.14.8 (`test_server/tests/ss2022_singbox.rs`).
+  not supported). Checked against sing-box 1.14.8 (`test_server/tests/singbox_server.rs`).
+- **VMess** (`inbound/vmess.rs`): `"protocol": "vmess"` behind TLS or REALITY — the AEAD header of Xray and sing-box
+  clients (alterId 0). A user's VMess UUID is `UserSpec::vmess` (its own, unique); the user is found by the auth ID:
+  AES-128 with each user's key (keys are made when the user joins the table), a time within two minutes and a
+  matching CRC-32; auth IDs of the last three minutes are kept and a replay is refused. The body is AES-128-GCM or
+  ChaCha20-Poly1305 chunks, with length masking and padding when the client asks for them (authenticated length is
+  not supported, `none`/`zero` are refused). Commands TCP and UDP (one datagram per chunk, to the header's
+  destination). The response header goes with the first response bytes. Checked with our own client and with sing-box
+  1.14.8 (with and without `global_padding`).
