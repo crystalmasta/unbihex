@@ -2332,6 +2332,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bcrypt",
+ "chrono",
  "jsonwebtoken",
  "panel-app",
  "panel-catalog",

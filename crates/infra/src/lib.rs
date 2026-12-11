@@ -9,6 +9,8 @@ mod deliveries;
 mod hosts;
 mod inbounds;
 mod keys;
+mod legacy;
+mod marzban;
 mod nodes;
 mod outbox;
 mod plans;
@@ -39,6 +41,8 @@ pub use deliveries::SqliteDeliveries;
 pub use hosts::SqliteHosts;
 pub use inbounds::SqliteInbounds;
 pub use keys::{TelegramAlerts, X25519Keys};
+pub use legacy::SqliteLegacy;
+pub use marzban::read_marzban;
 pub use nodes::SqliteNodes;
 pub use outbox::SqliteOutbox;
 pub use plans::SqlitePlans;
@@ -82,6 +86,7 @@ pub struct Repos {
     pub webhooks: Arc<SqliteWebhooks>,
     pub deliveries: Arc<SqliteDeliveries>,
     pub nodes: Arc<SqliteNodes>,
+    pub legacy: Arc<SqliteLegacy>,
 }
 
 impl Repos {
@@ -101,6 +106,7 @@ impl Repos {
             webhooks: Arc::new(SqliteWebhooks(pool.clone())),
             deliveries: Arc::new(SqliteDeliveries(pool.clone())),
             nodes: Arc::new(SqliteNodes(pool.clone())),
+            legacy: Arc::new(SqliteLegacy(pool.clone())),
         }
     }
 }

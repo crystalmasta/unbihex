@@ -10,6 +10,7 @@ pub mod events;
 pub mod formats;
 pub mod iam;
 pub mod limiter;
+pub mod marzban;
 pub mod network;
 pub mod nodes;
 pub mod notices;
@@ -32,7 +33,7 @@ pub use events::{DomainEvent, Envelope};
 
 use crate::alerts::Alerts;
 use crate::limiter::LoginLimiter;
-use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UsageRepo, UserRepo, WebhookRepo, DeliveryRepo, Sender, NodeRepo, NodeConnector};
+use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UsageRepo, UserRepo, WebhookRepo, DeliveryRepo, Sender, NodeRepo, NodeConnector, LegacyRepo};
 
 /// Lifetimes of tokens and other knobs.
 #[derive(Clone, Debug)]
@@ -82,6 +83,8 @@ pub struct App {
     pub connector: Arc<dyn NodeConnector>,
     /// Which nodes answer (in memory).
     pub fleet: crate::nodes::Fleet,
+    /// Marzban links after an import.
+    pub legacy: Arc<dyn LegacyRepo>,
     /// Panel settings (`prefs::PanelSettings`).
     pub prefs: Arc<dyn SettingsRepo>,
     pub alerts: Alerts,

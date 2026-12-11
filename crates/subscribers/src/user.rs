@@ -195,6 +195,8 @@ pub enum UserEvent {
     StatusChanged { user: UserId, from: UserStatus, to: UserStatus },
     /// A threshold was reached: `threshold` is a percent of the traffic or days left.
     Reminded { user: UserId, kind: ReminderKind, threshold: i64 },
+    /// Brought over from another panel (Marzban) as it was.
+    Imported { user: UserId, username: String },
 }
 
 /// What a reminder is about.
@@ -326,6 +328,18 @@ impl User {
         }
         u.s.status = u.computed_status(now);
         u.events = vec![UserEvent::Created { user: u.s.id, username: u.s.username.to_string() }];
+        Ok(u)
+    }
+
+    /// A user from another panel with its whole state (traffic, dates, status); the limits are
+    /// checked and the status follows them like any change would. The only event is `Imported`.
+    pub fn import(s: UserState, now: UnixTime) -> Result<User, UserError> {
+        check_limits(&[s.device_limit, s.ip_limit, s.on_hold_duration, s.auto_delete_days])?;
+        let mut u = User { s, events: Vec::new() };
+        if !matches!(u.s.status, UserStatus::Disabled | UserStatus::OnHold) {
+            u.s.status = u.status_if(UserStatus::Active, now);
+        }
+        u.events = vec![UserEvent::Imported { user: u.s.id, username: u.s.username.to_string() }];
         Ok(u)
     }
 

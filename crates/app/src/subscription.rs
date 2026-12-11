@@ -74,6 +74,7 @@ impl App {
             self.access.save_subscription(&s).await?;
         }
         let s = self.issue_subscription(user).await?;
+        self.end_marzban_links(user).await?;
         Ok(self.subscription_link(&self.panel_settings().await?, &s.token))
     }
 
@@ -111,7 +112,9 @@ impl App {
 
     /// The active link `token` and its user; 404 for anything else (unknown, revoked).
     pub(crate) async fn active_subscription(&self, token: &str) -> AppResult<(Subscription, User)> {
-        let sub = self.access.subscription_by_token(token).await?.filter(Subscription::is_active).ok_or_else(not_found)?;
+        let Some(sub) = self.access.subscription_by_token(token).await?.filter(Subscription::is_active) else {
+            return self.marzban_subscription(token).await?.ok_or_else(not_found);
+        };
         let user = self.users.get(sub.user).await?.ok_or_else(not_found)?;
         Ok((sub, user))
     }

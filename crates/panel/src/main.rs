@@ -66,6 +66,7 @@ pub fn build_with(pool: &SqlitePool, jwt_secret: String, settings: Settings, o: 
         nodes: r.nodes,
         connector,
         fleet: Default::default(),
+        legacy: r.legacy,
         prefs: r.settings,
         alerts: Alerts::new(alerts),
         hasher: Arc::new(BcryptHasher),

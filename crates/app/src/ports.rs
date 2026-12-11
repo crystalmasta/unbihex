@@ -382,3 +382,16 @@ pub trait Sender: Send + Sync {
     /// the token.
     async fn telegram(&self, chat_id: i64, text: &str) -> Result<()>;
 }
+
+/// What stays of Marzban after an import: the secret of its links and which users may still
+/// use them.
+#[async_trait]
+pub trait LegacyRepo: Send + Sync {
+    async fn marzban_secret(&self) -> Result<Option<String>>;
+    async fn set_marzban_secret(&self, secret: &str) -> Result<()>;
+    /// `None`: the user has no Marzban links; `Some(t)`: links made before `t` were revoked
+    /// in Marzban (`Some(None)`: none were).
+    async fn marzban_user(&self, user: UserId) -> Result<Option<Option<UnixTime>>>;
+    async fn set_marzban_user(&self, user: UserId, revoked_at: Option<UnixTime>) -> Result<()>;
+    async fn forget_marzban_user(&self, user: UserId) -> Result<()>;
+}

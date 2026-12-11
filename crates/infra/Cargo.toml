@@ -12,6 +12,7 @@ anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
 bcrypt = "0.17"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 jsonwebtoken = "9"
 panel-app = { path = "../app" }
 panel-catalog = { path = "../catalog" }
