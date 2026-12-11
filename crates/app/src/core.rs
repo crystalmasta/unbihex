@@ -6,17 +6,21 @@
 //! - [`App::sync_core`] pushes the whole desired state (at start and now and then), so a lost
 //!   step heals by itself; unchanged users keep their connections.
 //! - A failing core raises the `core` alarm once and clears it once it follows again.
+//! - Nodes (stage 7) get the same users and the inbounds given to them. A node that does not
+//!   answer never holds up the others or the outbox: it is marked to get the whole state once
+//!   it answers again (`check_nodes`).
 
 use std::collections::BTreeMap;
 
-use panel_kernel::{Bytes, UserId};
-use panel_network::InboundSpec;
+use panel_kernel::{Bytes, InboundId, UserId};
+use panel_network::{InboundSpec, Node};
 use panel_subscribers::{Protocol, User, UserEvent};
 
 use crate::catalog::plan_terms;
 use crate::events::DomainEvent;
-use crate::ports::CoreUser;
-use crate::usage::day_of;
+use crate::nodes::node_inbounds;
+use crate::ports::{Core, CoreOnline, CoreUser};
+use crate::usage::{LOCAL_NODE, day_of};
 use crate::{App, AppResult, system_envelopes};
 
 /// The outbox consumer of the core sync.
@@ -24,6 +28,44 @@ const CORE: &str = "core";
 
 fn subs(events: Vec<UserEvent>) -> impl Iterator<Item = DomainEvent> {
     events.into_iter().map(DomainEvent::Subscribers)
+}
+
+/// Puts users in (`Some`) or takes them out (`None`).
+async fn apply_users(core: &dyn Core, wanted: &[(String, Option<CoreUser>)]) -> anyhow::Result<()> {
+    for (key, cu) in wanted {
+        match cu {
+            Some(cu) => core.upsert_user(cu).await?,
+            None => core.remove_user(key).await?,
+        }
+    }
+    Ok(())
+}
+
+/// Adds one core's report to `touched` with traffic counted by `count`; returns that core's
+/// counted traffic per user for the daily history.
+fn merge(
+    touched: &mut BTreeMap<i64, (u64, u64, bool)>,
+    items: Vec<(String, u64, u64)>,
+    online: &[CoreOnline],
+    count: impl Fn(u64) -> u64,
+) -> Vec<(UserId, u64, u64)> {
+    let mut daily = Vec::new();
+    for (key, up, down) in items {
+        let Ok(id) = key.parse::<i64>() else { continue };
+        let (up, down) = (count(up), count(down));
+        let t = touched.entry(id).or_default();
+        t.0 = t.0.saturating_add(up);
+        t.1 = t.1.saturating_add(down);
+        if up > 0 || down > 0 {
+            daily.push((UserId(id), up, down));
+        }
+    }
+    for o in online {
+        if let Ok(id) = o.key.parse::<i64>() {
+            touched.entry(id).or_default().2 = true;
+        }
+    }
+    daily
 }
 
 impl App {
@@ -39,15 +81,30 @@ impl App {
         })
     }
 
-    async fn enabled_inbounds(&self) -> anyhow::Result<Vec<InboundSpec>> {
-        Ok(self.inbounds.list().await?.into_iter().filter(|i| i.spec().enabled).map(|i| i.spec().clone()).collect())
+    /// Enabled inbounds with their ids.
+    async fn enabled_inbounds(&self) -> anyhow::Result<Vec<(InboundId, InboundSpec)>> {
+        Ok(self.inbounds.list().await?.into_iter().filter(|i| i.spec().enabled).map(|i| (i.id(), i.spec().clone())).collect())
     }
 
-    /// The enabled inbounds into the core; a failure only raises the alarm (the full sync
-    /// tries again).
+    /// The inbounds of the panel's own core: every enabled one, or none when it runs no core.
+    async fn local_inbounds(&self) -> anyhow::Result<Vec<InboundSpec>> {
+        if !self.settings.local_core {
+            return Ok(Vec::new());
+        }
+        Ok(self.enabled_inbounds().await?.into_iter().map(|(_, s)| s).collect())
+    }
+
+    /// The enabled inbounds into every core; a failure only raises the alarm or marks the
+    /// node (the full sync tries again).
     pub(crate) async fn push_inbounds(&self) {
-        let r = async { self.core.set_inbounds(&self.enabled_inbounds().await?).await }.await;
+        let r = async { self.core.set_inbounds(&self.local_inbounds().await?).await }.await;
         let _ = self.core_result(r).await;
+        if let Ok(nodes) = self.live_nodes().await {
+            for (node, core) in nodes {
+                let r = async { core.set_inbounds(&node_inbounds(&node, &self.enabled_inbounds().await?)).await }.await;
+                self.node_result(&node, r).await;
+            }
+        }
     }
 
     async fn core_result(&self, r: anyhow::Result<()>) -> AppResult<()> {
@@ -63,16 +120,40 @@ impl App {
         }
     }
 
-    /// The whole desired state into the core.
+    /// Every user the cores let in.
+    async fn core_users(&self) -> anyhow::Result<Vec<CoreUser>> {
+        Ok(self.users.connectable().await?.iter().filter_map(|u| self.core_user(u)).collect())
+    }
+
+    /// The whole desired state into the panel's core and every node that answers.
     pub async fn sync_core(&self) -> AppResult<()> {
         let r = async {
-            self.core.set_inbounds(&self.enabled_inbounds().await?).await?;
-            let users = self.users.connectable().await?;
-            let specs: Vec<CoreUser> = users.iter().filter_map(|u| self.core_user(u)).collect();
-            self.core.set_users(&specs).await
+            self.core.set_inbounds(&self.local_inbounds().await?).await?;
+            self.core.set_users(&self.core_users().await?).await
         }
         .await;
-        self.core_result(r).await
+        let local = self.core_result(r).await;
+        if let Ok(nodes) = self.live_nodes().await {
+            for (node, core) in nodes {
+                self.sync_node(&node, core.as_ref()).await;
+            }
+        }
+        local
+    }
+
+    /// The whole desired state into one node; true when it took it.
+    pub(crate) async fn sync_node(&self, node: &Node, core: &dyn Core) -> bool {
+        let r = async {
+            core.set_inbounds(&node_inbounds(node, &self.enabled_inbounds().await?)).await?;
+            core.set_users(&self.core_users().await?).await
+        }
+        .await;
+        let ok = r.is_ok();
+        self.node_result(node, r).await;
+        if ok {
+            self.fleet.synced(node.id());
+        }
+        ok
     }
 
     /// Follows the outbox: each user with new events goes into the core when it may connect
@@ -85,22 +166,30 @@ impl App {
         let mut users: Vec<UserId> = items.iter().filter(|i| i.kind != "user.reminded").filter_map(|i| i.user).collect();
         users.sort();
         users.dedup();
-        let inbounds_changed = items.iter().any(|i| i.kind.starts_with("network.inbound"));
+        let inbounds_changed = items.iter().any(|i| i.kind.starts_with("network.inbound") || i.kind.starts_with("network.node"));
+        // What each touched user is now: `Some` goes in, `None` goes out.
+        let mut wanted: Vec<(String, Option<CoreUser>)> = Vec::with_capacity(users.len());
+        for id in &users {
+            let cu = self.users.get(*id).await?.filter(|u| u.may_connect()).and_then(|u| self.core_user(&u));
+            wanted.push((id.0.to_string(), cu));
+        }
         let r = async {
             if inbounds_changed {
-                self.core.set_inbounds(&self.enabled_inbounds().await?).await?;
+                self.core.set_inbounds(&self.local_inbounds().await?).await?;
             }
-            for id in &users {
-                let key = id.0.to_string();
-                match self.users.get(*id).await?.filter(|u| u.may_connect()).and_then(|u| self.core_user(&u)) {
-                    Some(cu) => self.core.upsert_user(&cu).await?,
-                    None => self.core.remove_user(&key).await?,
-                }
-            }
-            anyhow::Ok(())
+            apply_users(self.core.as_ref(), &wanted).await
         }
         .await;
         self.core_result(r).await?;
+        for (node, core) in self.live_nodes().await? {
+            if inbounds_changed || self.fleet.is_dirty(node.id()) {
+                // A node that missed something gets everything (and inbound changes with it).
+                self.sync_node(&node, core.as_ref()).await;
+            } else {
+                let r = apply_users(core.as_ref(), &wanted).await;
+                self.node_result(&node, r).await;
+            }
+        }
         self.outbox.ack(CORE, last).await?;
         Ok(users.len())
     }
@@ -111,29 +200,37 @@ impl App {
     pub async fn collect_usage(&self) -> AppResult<()> {
         let now = self.now();
         let rules = self.panel_settings().await?.reminder_rules();
-        let r = async { Ok::<_, anyhow::Error>((self.core.take_traffic().await?, self.core.online().await?)) }.await;
-        let (traffic, online) = match r {
-            Ok(x) => x,
-            Err(e) => return self.core_result(Err(e)).await,
-        };
-        // id → (up, down, online)
+        // id → (up, down, online), traffic as it counts (node coefficients applied)
         let mut touched: BTreeMap<i64, (u64, u64, bool)> = BTreeMap::new();
-        for (key, up, down) in traffic.items {
-            if let Ok(id) = key.parse::<i64>() {
-                let t = touched.entry(id).or_default();
-                t.0 = t.0.saturating_add(up);
-                t.1 = t.1.saturating_add(down);
+        let r = async { Ok::<_, anyhow::Error>((self.core.take_traffic().await?, self.core.online().await?)) }.await;
+        match r {
+            Ok((traffic, online)) => {
+                let daily = merge(&mut touched, traffic.items, &online, |b| b);
+                if !daily.is_empty() {
+                    self.usage.add(LOCAL_NODE, day_of(now), &daily).await?;
+                }
+            }
+            Err(e) => {
+                let _ = self.core_result(Err(e)).await;
             }
         }
-        for o in online {
-            if let Ok(id) = o.key.parse::<i64>() {
-                touched.entry(id).or_default().2 = true;
+        for (node, core) in self.live_nodes().await? {
+            let r = async { Ok::<_, anyhow::Error>((core.take_traffic().await?, core.online().await?)) }.await;
+            match r {
+                Ok((traffic, online)) => {
+                    // Taken is taken: the mark moves before the counting, so a crash between the
+                    // two loses a batch rather than counting it twice.
+                    if traffic.seq > 0 {
+                        self.nodes.set_last_seq(node.id(), traffic.seq).await?;
+                    }
+                    let spec = node.spec().clone();
+                    let daily = merge(&mut touched, traffic.items, &online, |b| spec.counted(b));
+                    if !daily.is_empty() {
+                        self.usage.add(node.id().0, day_of(now), &daily).await?;
+                    }
+                }
+                Err(e) => self.node_result(&node, Err(e)).await,
             }
-        }
-        let daily: Vec<(UserId, u64, u64)> =
-            touched.iter().filter(|(_, t)| t.0 > 0 || t.1 > 0).map(|(id, t)| (UserId(*id), t.0, t.1)).collect();
-        if !daily.is_empty() {
-            self.usage.add(day_of(now), &daily).await?;
         }
         for (id, (up, down, is_online)) in touched {
             let Some(mut u) = self.users.get(UserId(id)).await? else { continue };

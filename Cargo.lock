@@ -2329,6 +2329,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "panel-node-proto"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "panel-network",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "panel-subscribers"
 version = "0.1.0"
 dependencies = [

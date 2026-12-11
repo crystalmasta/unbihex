@@ -11,6 +11,7 @@ pub mod formats;
 pub mod iam;
 pub mod limiter;
 pub mod network;
+pub mod nodes;
 pub mod notices;
 pub mod notify;
 pub mod portal;
@@ -31,7 +32,7 @@ pub use events::{DomainEvent, Envelope};
 
 use crate::alerts::Alerts;
 use crate::limiter::LoginLimiter;
-use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UsageRepo, UserRepo, WebhookRepo, DeliveryRepo, Sender};
+use crate::ports::{AccessRepo, AdminRepo, AuditLog, Core, SettingsRepo, HostRepo, InboundRepo, Outbox, PasswordHasher, PlanRepo, RealityKeys, SessionRepo, TokenService, UsageRepo, UserRepo, WebhookRepo, DeliveryRepo, Sender, NodeRepo, NodeConnector};
 
 /// Lifetimes of tokens and other knobs.
 #[derive(Clone, Debug)]
@@ -48,11 +49,13 @@ pub struct Settings {
     pub telegram_bot_token: Option<String>,
     /// Portal sessions, days.
     pub portal_days: i64,
+    /// The panel runs a core itself (with every enabled inbound); off when only nodes do.
+    pub local_core: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { access_minutes: 15, refresh_days: 30, totp_issuer: "Unbihex Panel".into(), vless_flow: "xtls-rprx-vision".into(), telegram_bot_token: None, portal_days: 30 }
+        Settings { access_minutes: 15, refresh_days: 30, totp_issuer: "Unbihex Panel".into(), vless_flow: "xtls-rprx-vision".into(), telegram_bot_token: None, portal_days: 30, local_core: true }
     }
 }
 
@@ -75,6 +78,10 @@ pub struct App {
     pub deliveries: Arc<dyn DeliveryRepo>,
     /// HTTP and the panel's Telegram bot, for notifications.
     pub sender: Arc<dyn Sender>,
+    pub nodes: Arc<dyn NodeRepo>,
+    pub connector: Arc<dyn NodeConnector>,
+    /// Which nodes answer (in memory).
+    pub fleet: crate::nodes::Fleet,
     /// Panel settings (`prefs::PanelSettings`).
     pub prefs: Arc<dyn SettingsRepo>,
     pub alerts: Alerts,

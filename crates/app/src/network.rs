@@ -89,6 +89,7 @@ impl App {
         inbound.mark_deleted();
         let events = actor.envelopes(self.now(), net(inbound.take_events()));
         self.inbounds.delete(id, &events).await?;
+        self.forget_inbound_on_nodes(id).await?;
         self.push_inbounds().await;
         Ok(())
     }

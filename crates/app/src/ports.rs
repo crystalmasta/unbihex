@@ -2,12 +2,14 @@
 //! on SQLite, bcrypt and JWT. Every `save`/`delete` stores the aggregate and the envelopes
 //! (audit log, outbox) in one transaction.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use async_trait::async_trait;
 use panel_catalog::{AllowedPlans, Plan};
 use panel_iam::{Admin, PasswordHash, PlainPassword, Role, Session};
-use panel_kernel::{AdminId, HostId, InboundId, PlanId, UnixTime, UserId};
-use panel_network::{Host, Inbound, InboundSpec};
+use panel_kernel::{AdminId, HostId, InboundId, NodeId, PlanId, UnixTime, UserId};
+use panel_network::{Host, Inbound, InboundSpec, Node, NodeSpec};
 use panel_subscribers::{Device, PortalSession, QuotaUsage, Subscription, User, UserStatus};
 use serde_json::Value;
 
@@ -115,8 +117,8 @@ pub struct DailyUsage {
 /// Daily traffic history; kept after users are deleted.
 #[async_trait]
 pub trait UsageRepo: Send + Sync {
-    /// Adds `(user, up, down)` to `day` of node 0 (the local core), in one transaction.
-    async fn add(&self, day: i64, items: &[(UserId, u64, u64)]) -> Result<()>;
+    /// Adds `(user, up, down)` to `day` of `node` (0: the panel's own core), in one transaction.
+    async fn add(&self, node: i64, day: i64, items: &[(UserId, u64, u64)]) -> Result<()>;
     /// One user's days from `from` to `to` inclusive, oldest first; days without traffic left out.
     async fn user_daily(&self, user: UserId, from: i64, to: i64) -> Result<Vec<DailyUsage>>;
     /// Every user's traffic summed per day, `owner` keeping only that admin's current users.
@@ -226,6 +228,58 @@ pub trait Core: Send + Sync {
     async fn remove_user(&self, key: &str) -> Result<()>;
     async fn take_traffic(&self) -> Result<CoreTraffic>;
     async fn online(&self) -> Result<Vec<CoreOnline>>;
+    /// How the machine is doing; the in-process core knows nothing of it.
+    async fn info(&self) -> Result<CoreInfo> {
+        Ok(CoreInfo::default())
+    }
+}
+
+/// What a node says about itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoreInfo {
+    pub version: String,
+    pub uptime_secs: u64,
+    pub cpu_percent: f32,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub net_rx: u64,
+    pub net_tx: u64,
+}
+
+/// How a node answered the last time the panel asked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeHealth {
+    pub connected: bool,
+    /// Why it did not answer.
+    pub error: Option<String>,
+    pub checked_at: UnixTime,
+    /// When it last answered.
+    pub seen_at: Option<UnixTime>,
+    pub info: Option<CoreInfo>,
+}
+
+#[async_trait]
+pub trait NodeRepo: Send + Sync {
+    async fn next_id(&self) -> Result<NodeId>;
+    async fn get(&self, id: NodeId) -> Result<Option<Node>>;
+    /// Ordered by id.
+    async fn list(&self) -> Result<Vec<Node>>;
+    async fn save(&self, node: &Node, events: &[Envelope]) -> Result<()>;
+    async fn delete(&self, id: NodeId, events: &[Envelope]) -> Result<()>;
+    /// The last traffic batch the panel took from the node (0 at first).
+    async fn last_seq(&self, id: NodeId) -> Result<u64>;
+    async fn set_last_seq(&self, id: NodeId, seq: u64) -> Result<()>;
+    async fn health(&self, id: NodeId) -> Result<Option<NodeHealth>>;
+    async fn set_health(&self, id: NodeId, h: &NodeHealth) -> Result<()>;
+}
+
+/// Opens links to nodes with the panel's client certificate, pinning each node's certificate.
+pub trait NodeConnector: Send + Sync {
+    /// A core on the node; traffic batches up to `last_seq` count as taken. Links are reused
+    /// while the address and fingerprint stay the same.
+    fn connect(&self, id: NodeId, spec: &NodeSpec, last_seq: u64) -> Result<Arc<dyn Core>>;
+    /// SHA-256 of the panel's client certificate: nodes are started with it.
+    fn panel_fingerprint(&self) -> String;
 }
 
 /// An outbox row as a consumer sees it.

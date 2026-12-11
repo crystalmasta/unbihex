@@ -39,6 +39,10 @@ id_type!(
     /// A host clients use to reach an inbound.
     HostId
 );
+id_type!(
+    /// A remote node running the core.
+    NodeId
+);
 
 /// Seconds since the Unix epoch, UTC. The server's time zone never matters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

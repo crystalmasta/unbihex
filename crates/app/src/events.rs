@@ -74,6 +74,9 @@ impl Envelope {
                 NetworkEvent::HostCreated { .. } => "network.host_created",
                 NetworkEvent::HostUpdated { .. } => "network.host_updated",
                 NetworkEvent::HostDeleted { .. } => "network.host_deleted",
+                NetworkEvent::NodeCreated { .. } => "network.node_created",
+                NetworkEvent::NodeUpdated { .. } => "network.node_updated",
+                NetworkEvent::NodeDeleted { .. } => "network.node_deleted",
             },
         }
     }
@@ -188,6 +191,9 @@ pub fn audit_record(e: &DomainEvent) -> Option<AuditRecord> {
             NetworkEvent::HostCreated { host, inbound } => rec("host.create", format!("host:{host}"), Some(json!({ "inbound_id": inbound.0 }))),
             NetworkEvent::HostUpdated { host } => rec("host.update", format!("host:{host}"), None),
             NetworkEvent::HostDeleted { host } => rec("host.delete", format!("host:{host}"), None),
+            NetworkEvent::NodeCreated { node, name } => rec("node.create", format!("node:{node}"), Some(json!({ "name": name }))),
+            NetworkEvent::NodeUpdated { node, name } => rec("node.update", format!("node:{node}"), Some(json!({ "name": name }))),
+            NetworkEvent::NodeDeleted { node, name } => rec("node.delete", format!("node:{node}"), Some(json!({ "name": name }))),
         },
     }
 }

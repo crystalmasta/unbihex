@@ -6,6 +6,9 @@ use crate::portal::PortalActor;
 use crate::ports::DailyUsage;
 use crate::{Actor, App, AppError, AppResult};
 
+/// The node id of the panel's own core in the traffic history.
+pub const LOCAL_NODE: i64 = 0;
+
 /// The longest history one request returns, days.
 pub const MAX_DAYS: i64 = 366;
 

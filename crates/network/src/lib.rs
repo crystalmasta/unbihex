@@ -7,7 +7,11 @@ use std::net::IpAddr;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
-use panel_kernel::{HostId, InboundId, UnixTime};
+use panel_kernel::{HostId, InboundId, NodeId, UnixTime};
+
+mod node;
+
+pub use node::{Node, NodeSpec, NodeState};
 use thiserror::Error;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -30,8 +34,14 @@ pub enum NetworkError {
     BadKey,
     #[error("TLS needs a certificate file and a key file")]
     NoTlsFiles,
-    #[error("A host needs an address")]
+    #[error("A host or node needs an address")]
     NoAddress,
+    #[error("A node name is 1 to 64 characters")]
+    BadNodeName,
+    #[error("The certificate fingerprint is SHA-256: 64 hex characters")]
+    BadFingerprint,
+    #[error("The traffic coefficient is 0 to 100000 per mille")]
+    BadCoefficient,
 }
 
 /// REALITY: TLS 1.3 that impersonates `dest` to everyone without the key.
@@ -131,6 +141,9 @@ pub enum NetworkEvent {
     HostCreated { host: HostId, inbound: InboundId },
     HostUpdated { host: HostId },
     HostDeleted { host: HostId },
+    NodeCreated { node: NodeId, name: String },
+    NodeUpdated { node: NodeId, name: String },
+    NodeDeleted { node: NodeId, name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

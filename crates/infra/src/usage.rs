@@ -26,11 +26,12 @@ fn to_db(n: u64) -> i64 {
 
 #[async_trait]
 impl UsageRepo for SqliteUsage {
-    async fn add(&self, day: i64, items: &[(UserId, u64, u64)]) -> Result<()> {
+    async fn add(&self, node: i64, day: i64, items: &[(UserId, u64, u64)]) -> Result<()> {
         let mut tx = self.0.begin().await?;
         for (user, up, down) in items {
-            sqlx::query("INSERT INTO usage_daily (user_id, node_id, day, up, down) VALUES (?, 0, ?, ?, ?) ON CONFLICT(user_id, node_id, day) DO UPDATE SET up = up + excluded.up, down = down + excluded.down")
+            sqlx::query("INSERT INTO usage_daily (user_id, node_id, day, up, down) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, node_id, day) DO UPDATE SET up = up + excluded.up, down = down + excluded.down")
                 .bind(user.0)
+                .bind(node)
                 .bind(day)
                 .bind(to_db(*up))
                 .bind(to_db(*down))
@@ -73,9 +74,9 @@ mod tests {
     #[tokio::test]
     async fn adds_up_per_day_and_sums() {
         let r = repo().await;
-        r.add(10, &[(UserId(1), 100, 1000), (UserId(2), 5, 50)]).await.unwrap();
-        r.add(10, &[(UserId(1), 1, 10)]).await.unwrap();
-        r.add(12, &[(UserId(1), 7, 70)]).await.unwrap();
+        r.add(0, 10, &[(UserId(1), 100, 1000), (UserId(2), 5, 50)]).await.unwrap();
+        r.add(3, 10, &[(UserId(1), 1, 10)]).await.unwrap();
+        r.add(0, 12, &[(UserId(1), 7, 70)]).await.unwrap();
         assert_eq!(
             r.user_daily(UserId(1), 0, 100).await.unwrap(),
             vec![DailyUsage { day: 10, up: 101, down: 1010 }, DailyUsage { day: 12, up: 7, down: 70 }]
