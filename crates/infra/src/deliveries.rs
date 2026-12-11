@@ -54,33 +54,92 @@ impl DeliveryRepo for SqliteDeliveries {
     /// `INSERT INTO outbox_cursors (consumer, last_id) VALUES (?, ?) ON CONFLICT(consumer) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)`;
     /// then `tx.commit().await?`.
     async fn enqueue(&self, items: &[NewDelivery], now: UnixTime, ack: Option<(&str, i64)>) -> Result<()> {
-        todo!()
+        let mut tx = self.0.begin().await?;
+        for item in items {
+            sqlx::query("INSERT INTO deliveries (outbox_id, channel, target, webhook_id, body, next_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                .bind(item.outbox_id)
+                .bind(item.channel.as_str())
+                .bind(&item.target)
+                .bind(item.webhook_id)
+                .bind(&item.body)
+                .bind(now.secs())
+                .bind(now.secs())
+                .execute(&mut *tx)
+                .await?;
+        }
+        if let Some((consumer, up_to)) = ack {
+            sqlx::query("INSERT INTO outbox_cursors (consumer, last_id) VALUES (?, ?) ON CONFLICT(consumer) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)")
+                .bind(consumer)
+                .bind(up_to)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// `SELECT {COLUMNS} FROM deliveries WHERE done_at IS NULL AND next_at <= ? ORDER BY next_at, id LIMIT ?`.
     async fn due(&self, now: UnixTime, limit: i64) -> Result<Vec<Delivery>> {
-        todo!()
+        let rows = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM deliveries WHERE done_at IS NULL AND next_at <= ? ORDER BY next_at, id LIMIT ?"))
+            .bind(now.secs())
+            .bind(limit)
+            .fetch_all(&self.0)
+            .await?;
+        rows.into_iter().map(to_delivery).collect()
     }
 
     /// `UPDATE deliveries SET attempts = attempts + 1, done_at = ?, ok = 1, last_error = NULL WHERE id = ?`.
     async fn sent(&self, id: i64, now: UnixTime) -> Result<()> {
-        todo!()
+        sqlx::query("UPDATE deliveries SET attempts = attempts + 1, done_at = ?, ok = 1, last_error = NULL WHERE id = ?")
+            .bind(now.secs())
+            .bind(id)
+            .execute(&self.0)
+            .await?;
+        Ok(())
     }
 
     /// `Some(t)`: `UPDATE deliveries SET attempts = attempts + 1, last_error = ?, next_at = ? WHERE id = ?`;
     /// `None`: `UPDATE deliveries SET attempts = attempts + 1, last_error = ?, done_at = ?, ok = 0 WHERE id = ?`.
     async fn failed(&self, id: i64, error: &str, next_at: Option<UnixTime>, now: UnixTime) -> Result<()> {
-        todo!()
+        if let Some(next_at) = next_at {
+            sqlx::query("UPDATE deliveries SET attempts = attempts + 1, last_error = ?, next_at = ? WHERE id = ?")
+                .bind(error)
+                .bind(next_at.secs())
+                .bind(id)
+                .execute(&self.0)
+                .await?;
+        } else {
+            sqlx::query("UPDATE deliveries SET attempts = attempts + 1, last_error = ?, done_at = ?, ok = 0 WHERE id = ?")
+                .bind(error)
+                .bind(now.secs())
+                .bind(id)
+                .execute(&self.0)
+                .await?;
+        }
+        Ok(())
     }
 
     /// `SELECT {COLUMNS} FROM deliveries ORDER BY id DESC LIMIT ? OFFSET ?` and `SELECT COUNT(*) FROM deliveries`.
     async fn list(&self, offset: i64, limit: i64) -> Result<(Vec<Delivery>, i64)> {
-        todo!()
+        let rows = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM deliveries ORDER BY id DESC LIMIT ? OFFSET ?"))
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.0)
+            .await?;
+        let count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM deliveries")
+            .fetch_one(&self.0)
+            .await?;
+        Ok((rows.into_iter().map(to_delivery).collect::<Result<_>>()?, count))
     }
 
     /// `DELETE FROM deliveries WHERE done_at IS NOT NULL AND done_at < ?`; `rows_affected()`.
     async fn purge(&self, before: UnixTime) -> Result<u64> {
-        todo!()
+        let rows_affected = sqlx::query("DELETE FROM deliveries WHERE done_at IS NOT NULL AND done_at < ?")
+            .bind(before.secs())
+            .execute(&self.0)
+            .await?
+            .rows_affected();
+        Ok(rows_affected)
     }
 }
 

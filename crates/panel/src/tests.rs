@@ -16,7 +16,7 @@ const OWNER: (&str, &str) = ("root", "rootpass1");
 async fn app() -> (Router, Router, Shared) {
     let pool = panel_infra::memory().await.unwrap();
     let core = std::sync::Arc::new(panel_core_local::LocalCore::start().await.unwrap());
-    let app = crate::build(&pool, "test-secret".into(), panel_app::Settings::default(), core, Vec::new());
+    let app = crate::build(&pool, "test-secret".into(), panel_app::Settings::default(), core, Vec::new()).unwrap();
     app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
     (panel_api::admin_router(app.clone()), panel_api::public_router(app.clone(), 1000, false), app)
 }
@@ -868,7 +868,8 @@ mod jobs {
         let pool = panel_infra::memory().await.unwrap();
         let core = Arc::new(ScriptedCore::default());
         let clock = Arc::new(FixedClock::at(T));
-        let app = crate::build_with_clock(&pool, "test-secret".into(), panel_app::Settings::default(), core.clone(), Vec::new(), clock.clone());
+        let sender = Arc::new(panel_infra::HttpSender::new(None).unwrap());
+        let app = crate::build_with(&pool, "test-secret".into(), panel_app::Settings::default(), core.clone(), Vec::new(), clock.clone(), sender);
         app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
         let admin = panel_api::admin_router(app.clone());
         let t = token(&admin, OWNER.0, OWNER.1).await;
@@ -938,5 +939,130 @@ mod jobs {
         s["remind_usage_percent"] = json!([50]);
         let (st, v) = call(&admin, "PUT", "/api/v1/settings", Some(&t), Some(s)).await;
         assert_eq!((st, v["remind_usage_percent"].clone()), (StatusCode::OK, json!([50])));
+    }
+}
+
+/// Stage 6: outbox events become webhooks (signed) and Telegram messages to owners, the
+/// user's admin and the user; failures wait and give up.
+mod notify {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use anyhow::{Result, bail};
+    use async_trait::async_trait;
+    use panel_app::notify::sign;
+    use panel_app::ports::Sender;
+    use panel_kernel::testing::FixedClock;
+
+    use super::*;
+
+    const T: i64 = 1_800_000_000;
+
+    /// `(channel, target, body, headers)` of a message that went out.
+    type Sent = (String, String, String, Vec<(String, String)>);
+
+    #[derive(Default)]
+    struct Catcher {
+        sent: Mutex<Vec<Sent>>,
+        down: AtomicBool,
+    }
+
+    impl Catcher {
+        fn take(&self) -> Vec<Sent> {
+            std::mem::take(&mut *self.sent.lock().unwrap())
+        }
+    }
+
+    #[async_trait]
+    impl Sender for Catcher {
+        async fn post_json(&self, url: &str, body: &str, headers: &[(String, String)]) -> Result<()> {
+            if self.down.load(Ordering::SeqCst) {
+                bail!("the receiver answered 503");
+            }
+            self.sent.lock().unwrap().push(("post".into(), url.into(), body.into(), headers.to_vec()));
+            Ok(())
+        }
+        async fn telegram(&self, chat_id: i64, text: &str) -> Result<()> {
+            if self.down.load(Ordering::SeqCst) {
+                bail!("Telegram answered 502");
+            }
+            self.sent.lock().unwrap().push(("tg".into(), chat_id.to_string(), text.into(), Vec::new()));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn events_reach_webhooks_admins_and_users() {
+        let pool = panel_infra::memory().await.unwrap();
+        let core = Arc::new(panel_core_local::LocalCore::start().await.unwrap());
+        let clock = Arc::new(FixedClock::at(T));
+        let catcher = Arc::new(Catcher::default());
+        let settings = panel_app::Settings { telegram_bot_token: Some("123:abc".into()), ..Default::default() };
+        let app = crate::build_with(&pool, "test-secret".into(), settings, core, Vec::new(), clock.clone(), catcher.clone());
+        app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
+        let admin = panel_api::admin_router(app.clone());
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        assert_eq!(call(&admin, "PATCH", "/api/v1/admins/1", Some(&t), Some(json!({ "telegram_id": 1001 }))).await.0, StatusCode::OK);
+        let (s, _) = call(&admin, "POST", "/api/v1/admins", Some(&t), Some(json!({
+            "username": "seller", "password": "sellerpass1", "role": "admin", "telegram_id": 2002
+        })))
+        .await;
+        assert_eq!(s, StatusCode::CREATED);
+        let r = token(&admin, "seller", "sellerpass1").await;
+        assert_eq!(call(&admin, "GET", "/api/v1/webhooks", Some(&r), None).await.0, StatusCode::FORBIDDEN);
+        let (s, hook) = call(&admin, "POST", "/api/v1/webhooks", Some(&t), Some(json!({ "url": "https://hook.example/in", "events": ["user."] }))).await;
+        assert_eq!(s, StatusCode::CREATED, "{hook}");
+        let secret = hook["secret"].as_str().unwrap().to_owned();
+        assert_eq!(secret.len(), 64);
+        app.pump_notifications().await.unwrap();
+        app.deliver_due().await.unwrap();
+        catcher.take(); // the admin changes so far
+
+        let (s, u) = call(&admin, "POST", "/api/v1/users", Some(&r), Some(json!({ "username": "bob", "telegram_id": 3003 }))).await;
+        assert_eq!(s, StatusCode::CREATED, "{u}");
+        let id = u["id"].as_i64().unwrap();
+        assert_eq!(app.pump_notifications().await.unwrap(), 3, "webhook, owner, seller; users hear nothing of their creation");
+        assert_eq!(app.deliver_due().await.unwrap(), 3);
+        let mut sent = catcher.take();
+        sent.sort();
+        let (post, tg1, tg2) = (&sent[0], &sent[1], &sent[2]);
+        assert_eq!((post.0.as_str(), post.1.as_str()), ("post", "https://hook.example/in"));
+        let body: Value = serde_json::from_str(&post.2).unwrap();
+        assert_eq!((body["kind"].as_str(), body["user_id"].as_i64(), body["details"]["username"].as_str()), (Some("user.created"), Some(id), Some("bob")));
+        assert_eq!(post.3[0], ("x-unbihex-signature".to_owned(), sign(&secret, T, &post.2)));
+        assert_eq!(post.3[1].0, "x-unbihex-delivery");
+        assert_eq!((tg1.1.as_str(), tg1.2.as_str()), ("1001", "👤 Новый пользователь bob"));
+        assert_eq!(tg2.1.as_str(), "2002");
+
+        // The user hears about the reset; the receivers are down: retries, then giving up.
+        catcher.down.store(true, Ordering::SeqCst);
+        assert_eq!(call(&admin, "POST", &format!("/api/v1/users/{id}/reset"), Some(&r), None).await.0, StatusCode::OK);
+        assert_eq!(app.pump_notifications().await.unwrap(), 2, "webhook and the user");
+        assert_eq!(app.deliver_due().await.unwrap(), 0);
+        assert_eq!(app.deliver_due().await.unwrap(), 0, "nothing due before the pause ends");
+        for pause in panel_app::notify::RETRY_PAUSES {
+            clock.advance(pause);
+            app.deliver_due().await.unwrap();
+        }
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let (_, page) = call(&admin, "GET", "/api/v1/deliveries?limit=2", Some(&t), None).await;
+        let last = &page["items"][0];
+        assert_eq!((last["ok"].as_bool(), last["attempts"].as_i64(), last["last_error"].as_str()), (Some(false), Some(6), Some("Telegram answered 502")));
+        assert!(last["done_at"].is_i64());
+
+        // Back up: the next one goes, the user hears in Russian by default.
+        catcher.down.store(false, Ordering::SeqCst);
+        let r = token(&admin, "seller", "sellerpass1").await;
+        call(&admin, "POST", &format!("/api/v1/users/{id}/reset"), Some(&r), None).await;
+        app.pump_notifications().await.unwrap();
+        app.deliver_due().await.unwrap();
+        let sent = catcher.take();
+        assert!(sent.contains(&("tg".into(), "3003".into(), "🔄 Трафик обновлён.".into(), Vec::new())), "{sent:?}");
+
+        // A deleted webhook takes its deliveries with it.
+        let hid = hook["id"].as_i64().unwrap();
+        assert_eq!(call(&admin, "POST", &format!("/api/v1/webhooks/{hid}/test"), Some(&t), None).await.0, StatusCode::ACCEPTED);
+        assert_eq!(call(&admin, "DELETE", &format!("/api/v1/webhooks/{hid}"), Some(&t), None).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(app.deliver_due().await.unwrap(), 0);
     }
 }

@@ -687,3 +687,55 @@ pub struct DailyUsageView {
     pub up: u64,
     pub down: u64,
 }
+
+/// A webhook with its secret (owners only see it).
+#[derive(Debug, Serialize)]
+pub struct WebhookView {
+    pub id: i64,
+    pub url: String,
+    /// Key of the `x-unbihex-signature` HMAC.
+    pub secret: String,
+    pub events: Vec<String>,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebhookCreateBody {
+    pub url: String,
+    /// Kinds (`user.created`) or prefixes (`user.`); empty: every event.
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebhookPatchBody {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub events: Option<Vec<String>>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub rotate_secret: bool,
+}
+
+/// A delivery without its body; Discord targets are hidden (their URL is a secret).
+#[derive(Debug, Serialize)]
+pub struct DeliveryView {
+    pub id: i64,
+    pub outbox_id: i64,
+    /// `webhook`, `telegram`, `discord`.
+    pub channel: &'static str,
+    pub target: String,
+    pub webhook_id: Option<i64>,
+    pub attempts: i64,
+    pub next_at: i64,
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    pub done_at: Option<i64>,
+    pub ok: bool,
+}

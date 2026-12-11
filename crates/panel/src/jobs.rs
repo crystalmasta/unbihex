@@ -42,6 +42,13 @@ pub fn start(app: Arc<App>) -> JoinSet<()> {
     every(&mut jobs, "reminders", Duration::from_secs(600), app.clone(), |a| async move {
         a.remind_expiring().await.map(drop).map_err(|e| e.message)
     });
+    every(&mut jobs, "notify", Duration::from_secs(2), app.clone(), |a| async move {
+        a.pump_notifications().await.map(drop).map_err(|e| e.message)
+    });
+    every(&mut jobs, "deliver", Duration::from_secs(5), app.clone(), |a| async move { a.deliver_due().await.map(drop).map_err(|e| e.message) });
+    every(&mut jobs, "purge-deliveries", Duration::from_secs(6 * 3600), app.clone(), |a| async move {
+        a.purge_deliveries().await.map(drop).map_err(|e| e.message)
+    });
     jobs.spawn(error_spikes(app));
     jobs
 }

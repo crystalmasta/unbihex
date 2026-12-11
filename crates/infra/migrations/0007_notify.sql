@@ -28,3 +28,6 @@ CREATE TABLE deliveries (
 CREATE INDEX deliveries_due ON deliveries (next_at) WHERE done_at IS NULL;
 
 INSERT INTO id_seq (name, next) VALUES ('webhooks', 1);
+
+-- Notifications start from now: the history already in the outbox is not sent.
+INSERT INTO outbox_cursors (consumer, last_id) SELECT 'notify', COALESCE(MAX(id), 0) FROM outbox;

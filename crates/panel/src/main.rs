@@ -14,10 +14,10 @@ use std::sync::Arc;
 use clap::{Parser, ValueEnum};
 use panel_app::alerts::Alerts;
 use panel_app::limiter::LoginLimiter;
-use panel_app::ports::{AlertSink, Core};
+use panel_app::ports::{AlertSink, Core, Sender};
 use panel_app::{App, Settings};
 use panel_kernel::Clock;
-use panel_infra::{BcryptHasher, JwtTokens, OsRandom, Repos, SystemClock, X25519Keys};
+use panel_infra::{BcryptHasher, HttpSender, JwtTokens, OsRandom, Repos, SystemClock, X25519Keys};
 use sqlx::SqlitePool;
 
 /// Unix seconds now.
@@ -27,18 +27,20 @@ pub fn now() -> i64 {
 
 /// The app on a database: SQLite repositories, bcrypt, HS256 tokens with `jwt_secret`, the
 /// system clock and the OS random source, X25519 keys; 5 failed logins per 15 minutes.
-pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings, core: Arc<dyn Core>, alerts: Vec<Arc<dyn AlertSink>>) -> Arc<App> {
-    build_with_clock(pool, jwt_secret, settings, core, alerts, Arc::new(SystemClock))
+pub fn build(pool: &SqlitePool, jwt_secret: String, settings: Settings, core: Arc<dyn Core>, alerts: Vec<Arc<dyn AlertSink>>) -> anyhow::Result<Arc<App>> {
+    let sender = Arc::new(HttpSender::new(settings.telegram_bot_token.clone())?);
+    Ok(build_with(pool, jwt_secret, settings, core, alerts, Arc::new(SystemClock), sender))
 }
 
-/// [`build`] on a given clock (tests move time forward).
-pub fn build_with_clock(
+/// [`build`] on a given clock and sender (tests move time forward and catch messages).
+pub fn build_with(
     pool: &SqlitePool,
     jwt_secret: String,
     settings: Settings,
     core: Arc<dyn Core>,
     alerts: Vec<Arc<dyn AlertSink>>,
     clock: Arc<dyn Clock>,
+    sender: Arc<dyn Sender>,
 ) -> Arc<App> {
     let r = Repos::new(pool);
     Arc::new(App {
@@ -54,6 +56,9 @@ pub fn build_with_clock(
         keys: Arc::new(X25519Keys),
         access: r.access,
         usage: r.usage,
+        webhooks: r.webhooks,
+        deliveries: r.deliveries,
+        sender,
         prefs: r.settings,
         alerts: Alerts::new(alerts),
         hasher: Arc::new(BcryptHasher),
@@ -106,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(token) = &cfg.telegram_bot_token {
         sinks.push(Arc::new(panel_infra::TelegramAlerts::new(token.clone(), pool.clone())?));
     }
-    let app = build(&pool, panel_infra::jwt_secret(&pool).await?, settings, core.clone(), sinks);
+    let app = build(&pool, panel_infra::jwt_secret(&pool).await?, settings, core.clone(), sinks)?;
     if let Some((user, pass)) = &cfg.owner {
         app.bootstrap_owner(user, pass).await.map_err(|e| anyhow::anyhow!("owner {user}: {}", e.message))?;
     }

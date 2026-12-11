@@ -46,24 +46,47 @@ impl WebhookRepo for SqliteWebhooks {
 
     /// `SELECT {COLUMNS} FROM webhooks WHERE id = ?`, through `to_webhook`.
     async fn get(&self, id: i64) -> Result<Option<Webhook>> {
-        todo!()
+        let row = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM webhooks WHERE id = ?")).bind(id).fetch_optional(&self.0).await?;
+        row.map(to_webhook).transpose()
     }
 
     /// `SELECT {COLUMNS} FROM webhooks ORDER BY id`, each through `to_webhook`.
     async fn list(&self) -> Result<Vec<Webhook>> {
-        todo!()
+        let rows = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM webhooks ORDER BY id"))
+            .fetch_all(&self.0)
+            .await?;
+        rows.into_iter().map(to_webhook).collect()
     }
 
     /// `INSERT INTO webhooks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
     /// url = excluded.url, secret = excluded.secret, events = excluded.events, enabled = excluded.enabled,
     /// updated_at = excluded.updated_at`; `events` bound as `serde_json::to_string(&w.events)?`.
     async fn save(&self, w: &Webhook) -> Result<()> {
-        todo!()
+        sqlx::query(&format!(
+            "INSERT INTO webhooks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+             url = excluded.url, secret = excluded.secret, events = excluded.events, enabled = excluded.enabled,
+             updated_at = excluded.updated_at"
+        ))
+        .bind(w.id)
+        .bind(&w.url)
+        .bind(&w.secret)
+        .bind(serde_json::to_string(&w.events)?)
+        .bind(w.enabled)
+        .bind(w.created_at.secs())
+        .bind(w.updated_at.secs())
+        .execute(&self.0)
+        .await?;
+        Ok(())
     }
 
     /// `DELETE FROM webhooks WHERE id = ?`; true when a row was deleted (`rows_affected() > 0`).
     async fn delete(&self, id: i64) -> Result<bool> {
-        todo!()
+        let rows_affected = sqlx::query("DELETE FROM webhooks WHERE id = ?")
+            .bind(id)
+            .execute(&self.0)
+            .await?
+            .rows_affected();
+        Ok(rows_affected > 0)
     }
 }
 

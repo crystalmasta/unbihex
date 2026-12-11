@@ -282,6 +282,43 @@ pub fn daily_view(d: &panel_app::ports::DailyUsage) -> DailyUsageView {
     DailyUsageView { date: date_of_day(d.day), up: d.up, down: d.down }
 }
 
+pub fn webhook_view(w: &panel_app::notify::Webhook) -> WebhookView {
+    WebhookView {
+        id: w.id,
+        url: w.url.clone(),
+        secret: w.secret.clone(),
+        events: w.events.clone(),
+        enabled: w.enabled,
+        created_at: w.created_at.secs(),
+        updated_at: w.updated_at.secs(),
+    }
+}
+
+pub fn webhook_input(b: WebhookCreateBody) -> panel_app::notify::WebhookInput {
+    panel_app::notify::WebhookInput { url: b.url, events: b.events, enabled: b.enabled }
+}
+
+pub fn webhook_patch(b: WebhookPatchBody) -> panel_app::notify::WebhookPatch {
+    panel_app::notify::WebhookPatch { url: b.url, events: b.events, enabled: b.enabled, rotate_secret: b.rotate_secret }
+}
+
+pub fn delivery_view(d: &panel_app::notify::Delivery) -> DeliveryView {
+    use panel_app::notify::Channel;
+    DeliveryView {
+        id: d.id,
+        outbox_id: d.outbox_id,
+        channel: d.channel.as_str(),
+        target: if d.channel == Channel::Discord { "discord".into() } else { d.target.clone() },
+        webhook_id: d.webhook_id,
+        attempts: d.attempts,
+        next_at: d.next_at.secs(),
+        last_error: d.last_error.clone(),
+        created_at: d.created_at.secs(),
+        done_at: d.done_at.map(|t| t.secs()),
+        ok: d.ok,
+    }
+}
+
 #[cfg(test)]
 mod date_tests {
     use super::date_of_day;
