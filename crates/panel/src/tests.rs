@@ -743,6 +743,53 @@ mod core_e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// VMess: the user's VMess id from the panel goes into the core; a VMess client gets
+    /// through, and the subscription has a vmess:// link.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vmess_users_go_through_the_core() {
+        use std::sync::Arc;
+        use unbihex_engine::config::VmessConfig;
+        use unbihex_engine::net::SocketFactory;
+        use unbihex_engine::outbound::vmess::VmessOutbound;
+
+        let (admin, _public, app) = app().await;
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let ck = rcgen::generate_simple_self_signed(vec!["vless.test".into()]).unwrap();
+        let dir = std::env::temp_dir().join(format!("panel-vmess-{}", rand_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::fs::write(&cert, ck.cert.pem()).unwrap();
+        std::fs::write(&key, ck.signing_key.serialize_pem()).unwrap();
+        let port = free_port();
+        let body = json!({ "tag": "vm", "protocol": "vmess", "listen": "127.0.0.1", "port": port,
+            "security": { "type": "tls", "certificate_file": cert, "key_file": key } });
+        let (status, inbound) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{inbound}");
+        call(&admin, "POST", "/api/v1/hosts", Some(&t), Some(json!({ "inbound_id": inbound["id"], "remark": "VM", "address": "vm.example.com" }))).await;
+        let (_, user) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "vera" }))).await;
+        let id = user["id"].as_i64().unwrap();
+        let vmess_id = user["credentials"].as_array().unwrap().iter().find(|c| c["protocol"] == "vmess").unwrap()["secret"].as_str().unwrap().to_owned();
+        app.pump_core().await.unwrap();
+
+        let cfg: VmessConfig = serde_json::from_value(json!({ "tag": "vm", "server": "vless.test", "port": port, "uuid": vmess_id,
+            "security": "aes-128-gcm", "tls": { "enabled": true, "sni": "vless.test" } })).unwrap();
+        let ep = ServerEndpoint { host: "vless.test".into(), port, addrs: vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))], via: None };
+        let ob = VmessOutbound::new(&cfg, ep, Arc::new(SocketFactory::default())).unwrap().with_extra_roots(&cfg, vec![ck.cert.der().clone()]).unwrap();
+        let echo = tcp_echo().await;
+        let mut s = ob.connect_tcp(&session(echo)).await.unwrap();
+        s.write_all(&[6u8; 500]).await.unwrap();
+        s.flush().await.unwrap();
+        let mut back = vec![0u8; 500];
+        tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back)).await.unwrap().unwrap();
+        assert_eq!(back, vec![6u8; 500]);
+        app.collect_usage().await.unwrap();
+        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 1000);
+        let (_, links) = call(&admin, "GET", &format!("/api/v1/users/{id}/subscriptions"), Some(&t), None).await;
+        assert!(links["links"][0].is_string());
+        let shared = app.user_share_links(&panel_app::Actor { admin: app.cli_admins().await.unwrap().remove(0), session: String::new(), ip: None }, panel_kernel::UserId(id)).await.unwrap();
+        assert!(shared[0].starts_with("vmess://"), "{shared:?}");
+    }
+
     /// Stage 7: a node over pinned HTTPS runs the inbounds and users the panel gives it; its
     /// traffic counts with the node's coefficient; a node with another certificate is refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

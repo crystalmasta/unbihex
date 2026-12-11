@@ -44,6 +44,8 @@ pub struct ShareEntry {
     /// `Some`: a Shadowsocks 2022 server with this password, `iPSK:uPSK` (`uuid` and `flow`
     /// are not used; the security is `None`).
     pub ss: Option<String>,
+    /// `Some`: a VMess server with this UUID (`uuid` and `flow` are not used).
+    pub vmess: Option<String>,
     pub security: EntrySecurity,
 }
 
@@ -148,12 +150,30 @@ pub fn ss_link(e: &ShareEntry, password: &str) -> String {
     format!("ss://{userinfo}@{host}:{}#{}", e.port, percent(&e.remark))
 }
 
-/// The share link of an entry: [`ss_link`], [`trojan_link`] or [`vless_link`].
+/// `vmess://` + base64 of the v2rayN JSON: `v` "2", `ps` remark, `add`, `port` (text), `id`,
+/// `aid` "0", `scy` "auto", `net` "tcp", `type` "none", `tls` "tls" or "reality", `sni`, `fp`,
+/// and for REALITY `pbk` and `sid`.
+pub fn vmess_link(e: &ShareEntry, id: &str) -> String {
+    let mut v = json!({
+        "v": "2", "ps": e.remark, "add": e.address, "port": e.port.to_string(), "id": id, "aid": "0",
+        "scy": "auto", "net": "tcp", "type": "none", "host": "", "path": "",
+        "tls": if matches!(e.security, EntrySecurity::Reality { .. }) { "reality" } else { "tls" },
+        "sni": e.security.sni(), "fp": e.security.fingerprint().unwrap_or(""),
+    });
+    if let EntrySecurity::Reality { public_key, short_id, .. } = &e.security {
+        v["pbk"] = json!(public_key);
+        v["sid"] = json!(short_id);
+    }
+    format!("vmess://{}", STANDARD.encode(v.to_string()))
+}
+
+/// The share link of an entry: [`ss_link`], [`vmess_link`], [`trojan_link`] or [`vless_link`].
 pub fn share_link(e: &ShareEntry) -> String {
-    match (&e.ss, &e.trojan) {
-        (Some(p), _) => ss_link(e, p),
-        (None, Some(p)) => trojan_link(e, p),
-        (None, None) => vless_link(e),
+    match (&e.ss, &e.vmess, &e.trojan) {
+        (Some(p), _, _) => ss_link(e, p),
+        (None, Some(id), _) => vmess_link(e, id),
+        (None, None, Some(p)) => trojan_link(e, p),
+        (None, None, None) => vless_link(e),
     }
 }
 
@@ -185,6 +205,12 @@ pub fn singbox_outbound(e: &ShareEntry) -> Value {
         tls["utls"] = json!({
             "enabled": true,
             "fingerprint": fingerprint,
+        });
+    }
+    if let Some(id) = &e.vmess {
+        return json!({
+            "type": "vmess", "tag": e.remark, "server": e.address, "server_port": e.port,
+            "uuid": id, "security": "auto", "alter_id": 0, "tls": tls,
         });
     }
     if let Some(password) = &e.trojan {
@@ -238,6 +264,19 @@ pub fn singbox_body(entries: &[ShareEntry]) -> String {
 pub fn clash_proxy(e: &ShareEntry) -> Value {
     if let Some(password) = &e.ss {
         return json!({ "name": e.remark, "type": "ss", "server": e.address, "port": e.port, "cipher": SS_METHOD, "password": password, "udp": false });
+    }
+    if let Some(id) = &e.vmess {
+        let mut p = json!({
+            "name": e.remark, "type": "vmess", "server": e.address, "port": e.port, "uuid": id,
+            "alterId": 0, "cipher": "auto", "udp": true, "tls": true, "servername": e.security.sni(),
+        });
+        if let Some(fp) = e.security.fingerprint() {
+            p["client-fingerprint"] = json!(fp);
+        }
+        if let EntrySecurity::Reality { public_key, short_id, .. } = &e.security {
+            p["reality-opts"] = json!({ "public-key": public_key, "short-id": short_id });
+        }
+        return p;
     }
     if let Some(password) = &e.trojan {
         let mut p = json!({
@@ -306,9 +345,10 @@ pub fn xray_outbound(e: &ShareEntry) -> Value {
             "streamSettings": { "network": "tcp", "security": "none" },
         });
     }
-    let settings = match &e.trojan {
-        Some(password) => json!({ "servers": [{ "address": e.address, "port": e.port, "password": password }] }),
-        None => json!({ "vnext": [{ "address": e.address, "port": e.port, "users": [{ "id": e.uuid, "encryption": "none", "flow": e.flow }] }] }),
+    let settings = match (&e.vmess, &e.trojan) {
+        (Some(id), _) => json!({ "vnext": [{ "address": e.address, "port": e.port, "users": [{ "id": id, "alterId": 0, "security": "auto" }] }] }),
+        (None, Some(password)) => json!({ "servers": [{ "address": e.address, "port": e.port, "password": password }] }),
+        (None, None) => json!({ "vnext": [{ "address": e.address, "port": e.port, "users": [{ "id": e.uuid, "encryption": "none", "flow": e.flow }] }] }),
     };
     let fingerprint = e.security.fingerprint().unwrap_or("chrome");
     let stream = match &e.security {
@@ -326,7 +366,7 @@ pub fn xray_outbound(e: &ShareEntry) -> Value {
     };
     json!({
         "tag": "proxy",
-        "protocol": if e.trojan.is_some() { "trojan" } else { "vless" },
+        "protocol": if e.vmess.is_some() { "vmess" } else if e.trojan.is_some() { "trojan" } else { "vless" },
         "settings": settings,
         "streamSettings": stream,
     })
@@ -410,6 +450,7 @@ mod tests {
             flow: "xtls-rprx-vision".into(),
             trojan: None,
             ss: None,
+            vmess: None,
             security: EntrySecurity::Reality { sni: "www.example.com".into(), fingerprint: "chrome".into(), public_key: "PUBKEY".into(), short_id: "0123abcd".into() },
         }
     }
@@ -423,6 +464,7 @@ mod tests {
             flow: String::new(),
             trojan: None,
             ss: None,
+            vmess: None,
             security: EntrySecurity::Tls { sni: "vpn.example.com".into(), fingerprint: "firefox".into() },
         }
     }
@@ -555,5 +597,20 @@ mod tests {
         assert_eq!((sb["type"].as_str(), sb["method"].as_str(), sb["password"].as_str()), (Some("shadowsocks"), Some(SS_METHOD), Some("SERVER:USER")));
         assert_eq!(clash_proxy(&e)["cipher"], SS_METHOD);
         assert_eq!(xray_outbound(&e)["settings"]["servers"][0]["password"], "SERVER:USER");
+    }
+
+    #[test]
+    fn vmess_entries_in_every_format() {
+        let e = ShareEntry { vmess: Some("11111111-2222-4333-8444-555555555555".into()), ..reality() };
+        let link = share_link(&e);
+        let json: Value = serde_json::from_slice(&STANDARD.decode(link.strip_prefix("vmess://").unwrap()).unwrap()).unwrap();
+        assert_eq!((json["id"].as_str(), json["add"].as_str(), json["port"].as_str(), json["tls"].as_str(), json["pbk"].as_str()),
+            (Some("11111111-2222-4333-8444-555555555555"), Some("nl.example.com"), Some("443"), Some("reality"), Some("PUBKEY")));
+        let sb = singbox_outbound(&e);
+        assert_eq!((sb["type"].as_str(), sb["alter_id"].as_i64()), (Some("vmess"), Some(0)));
+        assert_eq!(sb["tls"]["reality"]["short_id"], "0123abcd");
+        assert_eq!(clash_proxy(&e)["type"], "vmess");
+        let x = xray_outbound(&e);
+        assert_eq!((x["protocol"].as_str(), x["settings"]["vnext"][0]["users"][0]["id"].as_str()), (Some("vmess"), Some("11111111-2222-4333-8444-555555555555")));
     }
 }

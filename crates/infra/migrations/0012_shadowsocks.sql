@@ -1,4 +1,4 @@
--- Shadowsocks 2022 inbounds: a security and a protocol the CHECKs of inbounds did not allow,
+-- Shadowsocks 2022 and VMess inbounds: a security and protocols the CHECKs of inbounds did not allow,
 -- and the server key. SQLite cannot change a CHECK, so the table is rebuilt. Migrations run in
 -- a transaction with foreign keys on, where dropping inbounds deletes its hosts by cascade:
 -- the hosts are kept aside and put back.
@@ -19,7 +19,7 @@ CREATE TABLE inbounds_new (
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    protocol TEXT NOT NULL DEFAULT 'vless' CHECK (protocol IN ('vless', 'trojan', 'shadowsocks')),
+    protocol TEXT NOT NULL DEFAULT 'vless' CHECK (protocol IN ('vless', 'trojan', 'shadowsocks', 'vmess')),
     ss_server_key TEXT
 );
 INSERT INTO inbounds_new (id, tag, listen, port, security, reality_dest, reality_server_names, reality_private_key,

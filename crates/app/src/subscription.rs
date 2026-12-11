@@ -162,14 +162,18 @@ impl App {
                 Security::Shadowsocks(_) => EntrySecurity::None,
             };
             let secret = |p: Protocol| s.credentials.iter().find(|c| c.protocol == p).map(|c| c.secret.clone());
-            let (trojan, ss) = match (&i.protocol, &i.security) {
-                (InboundProtocol::Vless, _) => (None, None),
+            let (trojan, ss, vmess) = match (&i.protocol, &i.security) {
+                (InboundProtocol::Vless, _) => (None, None, None),
                 (InboundProtocol::Trojan, _) => match secret(Protocol::Trojan) {
-                    Some(p) => (Some(p), None),
+                    Some(p) => (Some(p), None, None),
+                    None => continue,
+                },
+                (InboundProtocol::Vmess, _) => match secret(Protocol::Vmess) {
+                    Some(id) => (None, None, Some(id)),
                     None => continue,
                 },
                 (InboundProtocol::Shadowsocks, Security::Shadowsocks(server)) => match secret(Protocol::Shadowsocks) {
-                    Some(k) => (None, Some(format!("{}:{k}", server.server_key))),
+                    Some(k) => (None, Some(format!("{}:{k}", server.server_key)), None),
                     None => continue,
                 },
                 (InboundProtocol::Shadowsocks, _) => continue,
@@ -182,6 +186,7 @@ impl App {
                 flow: self.settings.vless_flow.clone(),
                 trojan,
                 ss,
+                vmess,
                 security,
             });
         }

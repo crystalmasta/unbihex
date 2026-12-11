@@ -42,7 +42,7 @@ pub fn vless_config(spec: &InboundSpec) -> Result<VlessInboundConfig> {
 }
 
 fn user_spec(u: &CoreUser) -> UserSpec {
-    UserSpec { key: u.key.clone(), id: u.uuid.clone(), flow: u.flow.clone(), max_ips: u.max_ips, trojan: u.trojan.clone(), ss: u.ss.clone() }
+    UserSpec { key: u.key.clone(), id: u.uuid.clone(), flow: u.flow.clone(), max_ips: u.max_ips, trojan: u.trojan.clone(), ss: u.ss.clone(), vmess: u.vmess.clone() }
 }
 
 impl LocalCore {
@@ -168,7 +168,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_empty_core_starts_and_takes_users() {
         let core = LocalCore::start().await.unwrap();
-        let u = CoreUser { key: "7".into(), uuid: "6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6".into(), flow: String::new(), max_ips: None, trojan: Some("tpass".into()), ss: None };
+        let u = CoreUser { key: "7".into(), uuid: "6f1d7e2a-3b4c-4d5e-8f60-718293a4b5c6".into(), flow: String::new(), max_ips: None, trojan: Some("tpass".into()), ss: None, vmess: None };
         core.set_users(std::slice::from_ref(&u)).await.unwrap();
         core.remove_user("7").await.unwrap();
         core.remove_user("unknown").await.unwrap();

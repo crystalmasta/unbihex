@@ -203,6 +203,8 @@ pub struct CoreUser {
     pub trojan: Option<String>,
     /// Shadowsocks 2022 user key (32 bytes, base64).
     pub ss: Option<String>,
+    /// VMess UUID.
+    pub vmess: Option<String>,
 }
 
 /// Traffic since the previous batch: `(key, up, down)`.

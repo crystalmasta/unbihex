@@ -825,6 +825,7 @@ pub enum ProtocolDto {
     Vless,
     Trojan,
     Shadowsocks,
+    Vmess,
 }
 
 impl From<ProtocolDto> for panel_network::InboundProtocol {
@@ -833,6 +834,7 @@ impl From<ProtocolDto> for panel_network::InboundProtocol {
             ProtocolDto::Vless => panel_network::InboundProtocol::Vless,
             ProtocolDto::Trojan => panel_network::InboundProtocol::Trojan,
             ProtocolDto::Shadowsocks => panel_network::InboundProtocol::Shadowsocks,
+            ProtocolDto::Vmess => panel_network::InboundProtocol::Vmess,
         }
     }
 }

@@ -90,6 +90,8 @@ pub enum InboundProtocol {
     Trojan,
     /// Shadowsocks 2022 (`2022-blake3-aes-256-gcm`), with [`Security::Shadowsocks`] only.
     Shadowsocks,
+    /// VMess AEAD behind TLS or REALITY.
+    Vmess,
 }
 
 impl InboundProtocol {
@@ -98,11 +100,12 @@ impl InboundProtocol {
             Self::Vless => "vless",
             Self::Trojan => "trojan",
             Self::Shadowsocks => "shadowsocks",
+            Self::Vmess => "vmess",
         }
     }
 
     pub fn parse(s: &str) -> Option<InboundProtocol> {
-        [Self::Vless, Self::Trojan, Self::Shadowsocks].into_iter().find(|p| p.as_str() == s)
+        [Self::Vless, Self::Trojan, Self::Shadowsocks, Self::Vmess].into_iter().find(|p| p.as_str() == s)
     }
 }
 

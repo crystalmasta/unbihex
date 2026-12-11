@@ -7,7 +7,7 @@ function inboundForm(i, onSave) {
   const sec = i.security || { type: 'reality', server_names: [] };
   const form = h('form.form',
     field('Тег', 'tag', { value: i.tag, required: true }),
-    field('Протокол', 'protocol', { options: [['vless', 'VLESS'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks 2022']], value: i.protocol || 'vless' }),
+    field('Протокол', 'protocol', { options: [['vless', 'VLESS'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks 2022'], ['vmess', 'VMess']], value: i.protocol || 'vless' }),
     field('Адрес', 'listen', { value: i.listen || '0.0.0.0' }),
     field('Порт', 'port', { type: 'number', value: i.port ?? 443, required: true }),
     field('Тип', 'type', { options: SECURITY_TYPES, value: sec.type }),

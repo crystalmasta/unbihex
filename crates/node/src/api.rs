@@ -69,7 +69,7 @@ pub fn router(state: Shared) -> Router {
 }
 
 fn core_user(w: WireUser) -> CoreUser {
-    CoreUser { key: w.key, uuid: w.uuid, flow: w.flow, max_ips: w.max_ips, trojan: w.trojan, ss: w.ss }
+    CoreUser { key: w.key, uuid: w.uuid, flow: w.flow, max_ips: w.max_ips, trojan: w.trojan, ss: w.ss, vmess: w.vmess }
 }
 
 /// Sequence numbers only grow, also across restarts: the clock in milliseconds, or one more

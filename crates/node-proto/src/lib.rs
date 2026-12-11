@@ -96,6 +96,9 @@ pub struct WireUser {
     /// Shadowsocks 2022 user key.
     #[serde(default)]
     pub ss: Option<String>,
+    /// VMess UUID.
+    #[serde(default)]
+    pub vmess: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
