@@ -1507,5 +1507,5 @@ The programmatic interface of `Instance` with the `server` feature (`inbound/use
   matching CRC-32; auth IDs of the last three minutes are kept and a replay is refused. The body is AES-128-GCM or
   ChaCha20-Poly1305 chunks, with length masking and padding when the client asks for them (authenticated length is
   not supported, `none`/`zero` are refused). Commands TCP and UDP (one datagram per chunk, to the header's
-  destination). The response header goes with the first response bytes. Checked with our own client and with sing-box
+  destination). The response header goes with the first response bytes. TCP traffic counts the payload, UDP its chunk framing too. Checked with our own client and with sing-box
   1.14.8 (with and without `global_padding`).

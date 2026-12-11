@@ -325,14 +325,15 @@ async fn accept_vmess(server: &VlessServer, mut tls: TlsRecordStream, peer: Sock
     let req = super::vmess::read_request(&mut tls, &server.users, &server.vmess_ids).await?;
     tls.set_bulk();
     let user = req.user.clone();
-    let counted = Counted::new(tls, user.clone());
     let sess = |network| Session { network, source: Some(peer), target: req.target.clone(), inbound_tag: server.tag.clone(), sniffed: None };
     let conn = if req.command == super::vmess::CMD_UDP {
         tracing::debug!("vmess {peer}: {} -> udp {}", user.spec.key, req.target);
-        UserConn::Udp(Box::new(super::vmess::VmessUdp::new(counted, &req)), sess(Network::Udp))
+        // UDP counts with its chunk framing (as Trojan's UDP does).
+        UserConn::Udp(Box::new(super::vmess::VmessUdp::new(Counted::new(tls, user.clone()), &req)), sess(Network::Udp))
     } else {
         tracing::debug!("vmess {peer}: {} -> {}", user.spec.key, req.target);
-        let stream: BoxStream = Box::new(super::vmess::VmessStream::new(counted, &req));
+        // TCP counts the payload, as VLESS does.
+        let stream: BoxStream = Box::new(Counted::new(super::vmess::VmessStream::new(tls, &req), user.clone()));
         UserConn::Tcp(stream, sess(Network::Tcp))
     };
     Ok(Accepted::User(conn, user))
