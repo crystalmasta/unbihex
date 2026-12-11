@@ -39,7 +39,14 @@ fn text(h: &HeaderMap, name: &str) -> Option<String> {
 /// os_version: x-ver-os, model: x-device-model, app_version: x-app-version, user_agent: User-Agent,
 /// ip: the peer address as text }` (each through [`text`]).
 pub fn device_of(h: &HeaderMap, ip: &PeerIp) -> Option<DeviceInfo> {
-    todo!()
+    let hwid = text(h, "x-hwid");
+    let os = text(h, "x-device-os");
+    let os_version = text(h, "x-ver-os");
+    let model = text(h, "x-device-model");
+    let app_version = text(h, "x-app-version");
+    let user_agent = text(h, "user-agent");
+    let ip = ip.0.map(|i| i.to_string());
+    hwid.map(|hwid| DeviceInfo { hwid, os, os_version, model, app_version, user_agent, ip })
 }
 
 /// `GET /sub/{token}`: `app.serve_subscription(&token, SubRequest { format: q.format, user_agent:
@@ -47,55 +54,80 @@ pub fn device_of(h: &HeaderMap, ip: &PeerIp) -> Option<DeviceInfo> {
 /// body, `content-type` from the answer and every `(name, value)` header (skip a value that is not a
 /// valid `HeaderValue`), plus `cache-control: no-store`.
 async fn subscription(State(app): State<Shared>, Extension(ip): Extension<PeerIp>, Path(token): Path<String>, Query(q): Query<SubQuery>, headers: HeaderMap) -> ApiResult<Response> {
-    todo!()
+    let req = SubRequest {
+        format: q.format,
+        user_agent: text(&headers, "user-agent"),
+        device: device_of(&headers, &ip),
+    };
+    let resp = app.serve_subscription(&token, req).await?;
+    let mut r = (StatusCode::OK, resp.body).into_response();
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(resp.content_type));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    for (name, value) in resp.headers {
+        if let Ok(v) = HeaderValue::from_str(&value) {
+            r.headers_mut().insert(HeaderName::from_static(name), v);
+        }
+    }
+    Ok(r)
 }
 
 /// `GET /sub/{token}/info`: `app.subscription_info(&token)` → `dto::sub_info_view`.
 async fn subscription_info(State(app): State<Shared>, Path(token): Path<String>) -> ApiResult<Json<SubInfoView>> {
-    todo!()
+    let info = app.subscription_info(&token).await?;
+    Ok(Json(dto::sub_info_view(info)))
 }
 
 /// `GET /portal/api/info` (no login): `app.panel_settings()` → `dto::portal_info_view`.
 async fn info(State(app): State<Shared>) -> ApiResult<Json<PortalInfoView>> {
-    todo!()
+    let settings = app.panel_settings().await?;
+    Ok(Json(dto::portal_info_view(&settings)))
 }
 
 /// `POST /portal/api/login`: `app.portal_login_link(&b.link, ip.0.map(|i| i.to_string()).as_deref())` → `dto::portal_login_view`.
 async fn login_link(State(app): State<Shared>, Extension(ip): Extension<PeerIp>, Json(b): Json<PortalLinkBody>) -> ApiResult<Json<PortalLoginView>> {
-    todo!()
+    let link = app.portal_login_link(&b.link, ip.0.map(|i| i.to_string()).as_deref()).await?;
+    Ok(Json(dto::portal_login_view(link)))
 }
 
 /// `POST /portal/api/login/telegram`: `app.portal_login_telegram(&dto::telegram_fields(b))` → `dto::portal_login_view`.
 async fn login_telegram(State(app): State<Shared>, Json(b): Json<HashMap<String, Value>>) -> ApiResult<Json<PortalLoginView>> {
-    todo!()
+    let fields = dto::telegram_fields(b);
+    let link = app.portal_login_telegram(&fields).await?;
+    Ok(Json(dto::portal_login_view(link)))
 }
 
 /// `app.portal_logout(&p)`; 204.
 async fn logout(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiResult<StatusCode> {
-    todo!()
+    app.portal_logout(&p).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `dto::portal_me_view(&p.user)`.
 async fn me(PortalAuth(p): PortalAuth) -> Json<PortalMeView> {
-    todo!()
+    Json(dto::portal_me_view(&p.user))
 }
 
 /// `app.portal_devices(&p)`, each through `dto::device_view`.
 async fn devices(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiResult<Json<Vec<DeviceView>>> {
-    todo!()
+    let devices = app.portal_devices(&p).await?;
+    let views = devices.into_iter().map(|d| dto::device_view(&d)).collect();
+    Ok(Json(views))
 }
 
 /// `app.portal_delete_device(&p, id)`; 204.
 async fn delete_device(State(app): State<Shared>, PortalAuth(p): PortalAuth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    todo!()
+    app.portal_delete_device(&p, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `app.portal_links(&p)` → `LinksView { links }`.
 async fn links(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiResult<Json<LinksView>> {
-    todo!()
+    let links = app.portal_links(&p).await?;
+    Ok(Json(LinksView { links }))
 }
 
 /// `app.portal_reissue(&p)` → `LinkView { link }`.
 async fn reissue(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiResult<Json<LinkView>> {
-    todo!()
+    let link = app.portal_reissue(&p).await?;
+    Ok(Json(LinkView { link }))
 }
