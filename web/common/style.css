@@ -1,0 +1,54 @@
+/* Unbihex panel: one stylesheet for the admin UI and the portal. Light and dark follow the system. */
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --text: #16181d; --muted: #6b7280; --line: #e5e7eb;
+  --accent: #2f6fed; --accent-text: #ffffff; --ok: #138a4c; --warn: #b7791f; --bad: #c53030; --chip: #eef2ff;
+  --radius: 10px; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.04);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1115; --panel: #171a21; --text: #e6e8ee; --muted: #9aa3b2; --line: #262b36; --chip: #1f2740; --shadow: none; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+a { color: var(--accent); text-decoration: none; }
+h1 { font-size: 20px; margin: 0 0 16px; } h2 { font-size: 16px; margin: 20px 0 10px; }
+.layout { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+.side { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 10px; position: sticky; top: 0; height: 100vh; overflow: auto; }
+.side .brand { font-weight: 700; font-size: 16px; padding: 4px 10px 16px; }
+.side a { display: block; padding: 8px 10px; border-radius: 8px; color: var(--text); }
+.side a.active, .side a:hover { background: var(--chip); }
+.side .who { color: var(--muted); padding: 16px 10px 4px; font-size: 12px; }
+main { padding: 24px; max-width: 1200px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; margin-bottom: 16px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
+.grow { flex: 1; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.stat .v { font-size: 22px; font-weight: 700; } .stat .k { color: var(--muted); font-size: 12px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+tr.click:hover td { background: var(--chip); cursor: pointer; }
+input, select, textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+textarea { width: 100%; min-height: 70px; }
+label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.form .wide { grid-column: 1 / -1; }
+button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button.danger { color: var(--bad); }
+button:disabled { opacity: .5; cursor: default; }
+.chip { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--chip); font-size: 12px; }
+.s-active { color: var(--ok); } .s-limited, .s-expired { color: var(--bad); } .s-disabled { color: var(--muted); } .s-on_hold { color: var(--warn); }
+.muted { color: var(--muted); } .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; word-break: break-all; }
+.bar { height: 8px; background: var(--line); border-radius: 999px; overflow: hidden; } .bar > i { display: block; height: 100%; background: var(--accent); }
+.chart { display: flex; align-items: flex-end; gap: 3px; height: 120px; } .chart i { flex: 1; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 1px; }
+.modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 10; }
+.modal { background: var(--panel); border-radius: var(--radius); padding: 20px; width: min(720px, 94vw); max-height: 90vh; overflow: auto; }
+.toast { position: fixed; right: 16px; bottom: 16px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 8px; z-index: 20; }
+.toast.bad { background: var(--bad); color: #fff; }
+.center { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+.login { width: min(380px, 100%); }
+.login form { display: grid; gap: 12px; }
+.pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 12px; }
+@media (max-width: 800px) { .layout { grid-template-columns: 1fr; } .side { position: static; height: auto; } main { padding: 14px; } }
