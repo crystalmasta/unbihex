@@ -739,3 +739,66 @@ pub struct DeliveryView {
     pub done_at: Option<i64>,
     pub ok: bool,
 }
+
+/// A node as owners set it.
+#[derive(Debug, Deserialize)]
+pub struct NodeBody {
+    pub name: String,
+    pub address: String,
+    #[serde(default = "default_node_port")]
+    pub api_port: u16,
+    /// SHA-256 of the node's certificate (the node prints it at start).
+    pub cert_sha256: String,
+    /// Traffic counts times this / 1000; 1000 by default.
+    #[serde(default = "default_permille")]
+    pub usage_permille: i64,
+    #[serde(default)]
+    pub inbound_ids: Vec<i64>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn default_node_port() -> u16 {
+    62050
+}
+
+fn default_permille() -> i64 {
+    1000
+}
+
+#[derive(Debug, Serialize)]
+pub struct NodeInfoView {
+    pub version: String,
+    pub uptime_secs: u64,
+    pub cpu_percent: f32,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub net_rx: u64,
+    pub net_tx: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NodeView {
+    pub id: i64,
+    pub name: String,
+    pub address: String,
+    pub api_port: u16,
+    pub cert_sha256: String,
+    pub usage_permille: i64,
+    pub inbound_ids: Vec<i64>,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// `null` until the first check.
+    pub connected: Option<bool>,
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+    pub seen_at: Option<i64>,
+    pub info: Option<NodeInfoView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PanelCertView {
+    /// Goes into `NODE_PANEL_CERT_SHA256` of every node.
+    pub sha256: String,
+}

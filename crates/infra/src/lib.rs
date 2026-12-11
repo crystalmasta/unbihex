@@ -157,6 +157,26 @@ pub async fn jwt_secret(pool: &SqlitePool) -> anyhow::Result<String> {
     Ok(serde_json::from_str(&stored)?)
 }
 
+/// The panel's certificate for nodes: setting `node_client` (`{cert, key}` in base64 DER),
+/// made once. Its fingerprint goes into `NODE_PANEL_CERT_SHA256` of every node.
+pub async fn node_identity(pool: &SqlitePool) -> anyhow::Result<panel_node_proto::tls::Identity> {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    let read = |v: &str| -> anyhow::Result<panel_node_proto::tls::Identity> {
+        let j: serde_json::Value = serde_json::from_str(v)?;
+        let field = |k: &str| STANDARD.decode(j[k].as_str().unwrap_or_default()).with_context(|| format!("node_client.{k}"));
+        Ok(panel_node_proto::tls::Identity { cert_der: field("cert")?, key_der: field("key")? })
+    };
+    if let Some(v) = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'node_client'").fetch_optional(pool).await? {
+        return read(&v);
+    }
+    let id = panel_node_proto::tls::Identity::generate("unbihex-panel")?;
+    let v = serde_json::json!({ "cert": STANDARD.encode(&id.cert_der), "key": STANDARD.encode(&id.key_der) }).to_string();
+    sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES ('node_client', ?)").bind(v).execute(pool).await?;
+    let stored: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'node_client'").fetch_one(pool).await?;
+    read(&stored)
+}
+
 /// bcrypt, cost 12 (Marzban's hashes verify as they are), off the async threads.
 pub struct BcryptHasher;
 

@@ -1,6 +1,3 @@
-//! A core on an `unbihex-node` server (`RemoteCore`) and the connector that opens links to
-//! nodes with the panel's certificate, pinning each node's.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,22 +76,26 @@ mod erased {
 impl Core for RemoteCore {
     /// `PUT /v1/inbounds` with every spec through `WireInbound::from`.
     async fn set_inbounds(&self, inbounds: &[InboundSpec]) -> Result<()> {
-        todo!()
+        let wire: Vec<WireInbound> = inbounds.iter().map(WireInbound::from).collect();
+        self.put("/v1/inbounds", &wire).await
     }
 
     /// `PUT /v1/users` with every user through `wire_user`.
     async fn set_users(&self, users: &[CoreUser]) -> Result<()> {
-        todo!()
+        let wire: Vec<WireUser> = users.iter().map(wire_user).collect();
+        self.put("/v1/users", &wire).await
     }
 
     /// `POST /v1/users` with `wire_user(user)`.
     async fn upsert_user(&self, user: &CoreUser) -> Result<()> {
-        todo!()
+        let wire = wire_user(user);
+        self.post("/v1/users", &wire).await.map(drop)
     }
 
     /// `POST /v1/users/remove` with `Keys { keys: vec![key.to_owned()] }`.
     async fn remove_user(&self, key: &str) -> Result<()> {
-        todo!()
+        let body = Keys { keys: vec![key.to_owned()] };
+        self.post("/v1/users/remove", &body).await.map(drop)
     }
 
     /// Acknowledges what was handed out before, then hands out every newer batch merged into
@@ -115,19 +116,37 @@ impl Core for RemoteCore {
 
     /// `GET /v1/online` as `Vec<WireOnline>`, each into `CoreOnline { key, connections, ips }`.
     async fn online(&self) -> Result<Vec<CoreOnline>> {
-        todo!()
+        let wire: Vec<WireOnline> = self.get("/v1/online").await?;
+        let out: Vec<CoreOnline> = wire.into_iter().map(|w| CoreOnline {
+            key: w.key,
+            connections: w.connections,
+            ips: w.ips,
+        }).collect();
+        Ok(out)
     }
 
     /// `GET /v1/info` as `NodeInfo` into `CoreInfo` field by field (`api`, `inbounds`, `users` left out).
     async fn info(&self) -> Result<CoreInfo> {
-        todo!()
+        let i: NodeInfo = self.get("/v1/info").await?;
+        Ok(CoreInfo {
+            version: i.version,
+            uptime_secs: i.uptime_secs,
+            cpu_percent: i.cpu_percent,
+            mem_used: i.mem_used,
+            mem_total: i.mem_total,
+            net_rx: i.net_rx,
+            net_tx: i.net_tx,
+        })
     }
 }
+
+/// A link: the base URL and fingerprint it was made for, and the core.
+type Link = (String, String, Arc<RemoteCore>);
 
 /// Links to nodes, one per node while its address and fingerprint stay the same.
 pub struct HttpConnector {
     panel: Identity,
-    links: Mutex<HashMap<NodeId, (String, String, Arc<RemoteCore>)>>,
+    links: Mutex<HashMap<NodeId, Link>>,
 }
 
 impl HttpConnector {

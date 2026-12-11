@@ -2338,6 +2338,7 @@ dependencies = [
  "panel-iam",
  "panel-kernel",
  "panel-network",
+ "panel-node-proto",
  "panel-subscribers",
  "rand 0.8.8",
  "reqwest",
@@ -3896,10 +3897,12 @@ dependencies = [
  "panel-api",
  "panel-app",
  "panel-core-local",
+ "panel-core-remote",
  "panel-iam",
  "panel-infra",
  "panel-kernel",
  "panel-network",
+ "panel-node-proto",
  "rcgen",
  "rustls-pki-types",
  "serde_json",
@@ -3909,6 +3912,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unbihex-engine",
+ "unbihex-node",
  "uuid",
 ]
 

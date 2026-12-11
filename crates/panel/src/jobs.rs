@@ -49,6 +49,7 @@ pub fn start(app: Arc<App>) -> JoinSet<()> {
     every(&mut jobs, "purge-deliveries", Duration::from_secs(6 * 3600), app.clone(), |a| async move {
         a.purge_deliveries().await.map(drop).map_err(|e| e.message)
     });
+    every(&mut jobs, "nodes", Duration::from_secs(15), app.clone(), |a| async move { a.check_nodes().await.map(drop).map_err(|e| e.message) });
     jobs.spawn(error_spikes(app));
     jobs
 }

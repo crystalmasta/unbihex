@@ -319,6 +319,48 @@ pub fn delivery_view(d: &panel_app::notify::Delivery) -> DeliveryView {
     }
 }
 
+pub fn node_spec(b: NodeBody) -> panel_network::NodeSpec {
+    panel_network::NodeSpec {
+        name: b.name,
+        address: b.address,
+        api_port: b.api_port,
+        cert_sha256: b.cert_sha256,
+        usage_permille: b.usage_permille,
+        inbounds: b.inbound_ids.into_iter().map(panel_kernel::InboundId).collect(),
+        enabled: b.enabled,
+    }
+}
+
+pub fn node_view(v: &panel_app::nodes::NodeView) -> NodeView {
+    let s = v.node.state();
+    let h = v.health.as_ref();
+    NodeView {
+        id: s.id.0,
+        name: s.spec.name.clone(),
+        address: s.spec.address.clone(),
+        api_port: s.spec.api_port,
+        cert_sha256: s.spec.cert_sha256.clone(),
+        usage_permille: s.spec.usage_permille,
+        inbound_ids: s.spec.inbounds.iter().map(|i| i.0).collect(),
+        enabled: s.spec.enabled,
+        created_at: s.created_at.secs(),
+        updated_at: s.updated_at.secs(),
+        connected: h.map(|h| h.connected),
+        error: h.and_then(|h| h.error.clone()),
+        checked_at: h.map(|h| h.checked_at.secs()),
+        seen_at: h.and_then(|h| h.seen_at.map(|t| t.secs())),
+        info: h.and_then(|h| h.info.as_ref()).map(|i| NodeInfoView {
+            version: i.version.clone(),
+            uptime_secs: i.uptime_secs,
+            cpu_percent: i.cpu_percent,
+            mem_used: i.mem_used,
+            mem_total: i.mem_total,
+            net_rx: i.net_rx,
+            net_tx: i.net_tx,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod date_tests {
     use super::date_of_day;

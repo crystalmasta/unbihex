@@ -24,6 +24,8 @@ pub struct Config {
     pub public_rate_per_minute: u32,
     /// `PUBLIC_TRUST_PROXY=true` behind a reverse proxy: its `X-Forwarded-For` names the client.
     pub public_trust_proxy: bool,
+    /// `PANEL_LOCAL_CORE=false` when only nodes run the core; `true` by default.
+    pub local_core: bool,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -54,6 +56,7 @@ impl Config {
             telegram_bot_token: var("TELEGRAM_BOT_TOKEN"),
             public_rate_per_minute: parsed("PUBLIC_RATE_PER_MINUTE", 120)?,
             public_trust_proxy: parsed("PUBLIC_TRUST_PROXY", false)?,
+            local_core: parsed("PANEL_LOCAL_CORE", true)?,
         })
     }
 }

@@ -5,6 +5,7 @@ mod admins;
 mod audit;
 mod auth;
 mod network;
+mod nodes;
 mod notify;
 mod plans;
 mod usage;
@@ -25,4 +26,5 @@ pub fn routes() -> Router<Shared> {
         .merge(access::routes())
         .merge(usage::routes())
         .merge(notify::routes())
+        .merge(nodes::routes())
 }

@@ -18,6 +18,7 @@ clap = { version = "4", features = ["derive"] }
 panel-api = { path = "../api" }
 panel-app = { path = "../app" }
 panel-core-local = { path = "../core-local" }
+panel-core-remote = { path = "../core-remote" }
 panel-infra = { path = "../infra" }
 panel-kernel = { path = "../kernel" }
 sqlx = { version = "0.8", default-features = false, features = ["sqlite"] }
@@ -35,6 +36,8 @@ unbihex-engine = { path = "../../../unbihex/unbihex-engine", features = ["server
 async-trait = "0.1"
 panel-iam = { path = "../iam" }
 panel-network = { path = "../network" }
+panel-node-proto = { path = "../node-proto" }
+unbihex-node = { path = "../node" }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util"] }
 tower = { version = "0.5", features = ["util"] }

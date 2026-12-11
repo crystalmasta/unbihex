@@ -9,6 +9,11 @@ use tower::ServiceExt;
 
 use panel_api::Shared;
 
+/// A node connector with a fresh panel certificate.
+fn connector() -> std::sync::Arc<panel_core_remote::HttpConnector> {
+    std::sync::Arc::new(panel_core_remote::HttpConnector::new(panel_node_proto::tls::Identity::generate("test-panel").unwrap()))
+}
+
 /// The owner every test starts with.
 const OWNER: (&str, &str) = ("root", "rootpass1");
 
@@ -16,7 +21,7 @@ const OWNER: (&str, &str) = ("root", "rootpass1");
 async fn app() -> (Router, Router, Shared) {
     let pool = panel_infra::memory().await.unwrap();
     let core = std::sync::Arc::new(panel_core_local::LocalCore::start().await.unwrap());
-    let app = crate::build(&pool, "test-secret".into(), panel_app::Settings::default(), core, Vec::new()).unwrap();
+    let app = crate::build(&pool, "test-secret".into(), panel_app::Settings::default(), core, Vec::new()).await.unwrap();
     app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
     (panel_api::admin_router(app.clone()), panel_api::public_router(app.clone(), 1000, false), app)
 }
@@ -595,6 +600,97 @@ mod core_e2e {
     fn rand_suffix() -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64
     }
+
+    /// Stage 7: a node over pinned HTTPS runs the inbounds and users the panel gives it; its
+    /// traffic counts with the node's coefficient; a node with another certificate is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_runs_what_the_panel_gives_it() {
+        use panel_node_proto::tls::Identity;
+
+        let panel_id = Identity::generate("test-panel").unwrap();
+        let node_id = Identity::generate("unbihex-node").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_port = listener.local_addr().unwrap().port();
+        let node_state = std::sync::Arc::new(unbihex_node::api::NodeState::new(panel_core_local::LocalCore::start().await.unwrap()));
+        let (nid, pfp, ns) = (node_id.clone(), panel_id.fingerprint(), node_state.clone());
+        let server = tokio::spawn(async move { unbihex_node::server::serve(listener, &nid, &pfp, unbihex_node::api::router(ns)).await });
+
+        let pool = panel_infra::memory().await.unwrap();
+        let settings = panel_app::Settings { local_core: false, ..Default::default() };
+        let local = std::sync::Arc::new(panel_core_local::LocalCore::start().await.unwrap());
+        let connector = std::sync::Arc::new(panel_core_remote::HttpConnector::new(panel_id.clone()));
+        let sender = std::sync::Arc::new(panel_infra::HttpSender::new(None).unwrap());
+        let clock = std::sync::Arc::new(panel_infra::SystemClock);
+        let app = crate::build_with(&pool, "test-secret".into(), settings, crate::Outside { core: local, alerts: Vec::new(), clock, sender, connector });
+        app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
+        let admin = panel_api::admin_router(app.clone());
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let (_, cert) = call(&admin, "GET", "/api/v1/nodes/panel-cert", Some(&t), None).await;
+        assert_eq!(cert["sha256"].as_str(), Some(panel_id.fingerprint().as_str()));
+
+        let ck = rcgen::generate_simple_self_signed(vec!["vless.test".into()]).unwrap();
+        let dir = std::env::temp_dir().join(format!("panel-node-e2e-{}", rand_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (certf, keyf) = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::fs::write(&certf, ck.cert.pem()).unwrap();
+        std::fs::write(&keyf, ck.signing_key.serialize_pem()).unwrap();
+        let port = free_port();
+        let body = json!({ "tag": "edge", "listen": "127.0.0.1", "port": port,
+            "security": { "type": "tls", "certificate_file": certf, "key_file": keyf } });
+        let (status, inbound) = call(&admin, "POST", "/api/v1/inbounds", Some(&t), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{inbound}");
+
+        let node = json!({ "name": "n1", "address": "127.0.0.1", "api_port": api_port, "cert_sha256": node_id.fingerprint(),
+            "usage_permille": 2000, "inbound_ids": [inbound["id"]] });
+        let (status, n1) = call(&admin, "POST", "/api/v1/nodes", Some(&t), Some(node.clone())).await;
+        assert_eq!(status, StatusCode::CREATED, "{n1}");
+        let mut forged = node.clone();
+        forged["name"] = json!("forged");
+        forged["cert_sha256"] = json!("00".repeat(32));
+        assert_eq!(call(&admin, "POST", "/api/v1/nodes", Some(&t), Some(forged)).await.0, StatusCode::CREATED);
+
+        assert_eq!(app.check_nodes().await.unwrap(), 1, "only the node with the pinned certificate");
+        let (_, nodes) = call(&admin, "GET", "/api/v1/nodes", Some(&t), None).await;
+        assert_eq!((nodes[0]["connected"].as_bool(), nodes[1]["connected"].as_bool()), (Some(true), Some(false)));
+        assert_eq!(nodes[0]["info"]["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
+        assert!(nodes[1]["error"].as_str().is_some());
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok(), "the node runs the inbound");
+
+        let (_, user) = call(&admin, "POST", "/api/v1/users", Some(&t), Some(json!({ "username": "nora" }))).await;
+        let id = user["id"].as_i64().unwrap();
+        let uuid = user["credentials"].as_array().unwrap().iter().find(|c| c["protocol"] == "vless").unwrap()["secret"].as_str().unwrap().to_owned();
+        app.pump_core().await.unwrap();
+
+        let echo = tcp_echo().await;
+        let ob = client(port, ck.cert.der().clone(), &uuid);
+        let mut s = ob.connect_tcp(&session(echo)).await.unwrap();
+        s.write_all(&[9u8; 1000]).await.unwrap();
+        s.flush().await.unwrap();
+        let mut back = vec![0u8; 1000];
+        tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back)).await.unwrap().unwrap();
+
+        app.collect_usage().await.unwrap();
+        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 4000, "2000 bytes times 2");
+        app.collect_usage().await.unwrap();
+        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 4000, "a batch counts once");
+
+        // Disabled: the node cuts the connection.
+        call(&admin, "PATCH", &format!("/api/v1/users/{id}"), Some(&t), Some(json!({ "disabled": true }))).await;
+        app.pump_core().await.unwrap();
+        let mut buf = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await.expect("still open");
+        assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
+
+        // The node goes away: the panel goes on and marks it.
+        server.abort();
+        let _ = server.await;
+        node_state.core.shutdown().await;
+        call(&admin, "PATCH", &format!("/api/v1/users/{id}"), Some(&t), Some(json!({ "disabled": false }))).await;
+        app.pump_core().await.unwrap();
+        assert_eq!(app.check_nodes().await.unwrap(), 0);
+        let (_, nodes) = call(&admin, "GET", "/api/v1/nodes", Some(&t), None).await;
+        assert_eq!(nodes[0]["connected"].as_bool(), Some(false));
+    }
 }
 
 #[tokio::test]
@@ -869,7 +965,7 @@ mod jobs {
         let core = Arc::new(ScriptedCore::default());
         let clock = Arc::new(FixedClock::at(T));
         let sender = Arc::new(panel_infra::HttpSender::new(None).unwrap());
-        let app = crate::build_with(&pool, "test-secret".into(), panel_app::Settings::default(), core.clone(), Vec::new(), clock.clone(), sender);
+        let app = crate::build_with(&pool, "test-secret".into(), panel_app::Settings::default(), crate::Outside { core: core.clone(), alerts: Vec::new(), clock: clock.clone(), sender, connector: connector() });
         app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
         let admin = panel_api::admin_router(app.clone());
         let t = token(&admin, OWNER.0, OWNER.1).await;
@@ -998,7 +1094,7 @@ mod notify {
         let clock = Arc::new(FixedClock::at(T));
         let catcher = Arc::new(Catcher::default());
         let settings = panel_app::Settings { telegram_bot_token: Some("123:abc".into()), ..Default::default() };
-        let app = crate::build_with(&pool, "test-secret".into(), settings, core, Vec::new(), clock.clone(), catcher.clone());
+        let app = crate::build_with(&pool, "test-secret".into(), settings, crate::Outside { core, alerts: Vec::new(), clock: clock.clone(), sender: catcher.clone(), connector: connector() });
         app.bootstrap_owner(OWNER.0, OWNER.1).await.unwrap();
         let admin = panel_api::admin_router(app.clone());
         let t = token(&admin, OWNER.0, OWNER.1).await;

@@ -1,5 +1,3 @@
-//! Nodes on SQLite, with the mark of the last traffic batch and the last health check.
-
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use panel_app::events::Envelope;
@@ -100,12 +98,19 @@ impl NodeRepo for SqliteNodes {
 
     /// `SELECT {COLUMNS} FROM nodes WHERE id = ?` → `to_node`.
     async fn get(&self, id: NodeId) -> Result<Option<Node>> {
-        todo!()
+        let row = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM nodes WHERE id = ?"))
+            .bind(id.0)
+            .fetch_optional(&self.0)
+            .await?;
+        row.map(to_node).transpose()
     }
 
     /// `SELECT {COLUMNS} FROM nodes ORDER BY id`, each through `to_node`.
     async fn list(&self) -> Result<Vec<Node>> {
-        todo!()
+        let rows = sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM nodes ORDER BY id"))
+            .fetch_all(&self.0)
+            .await?;
+        rows.into_iter().map(to_node).collect()
     }
 
     /// In one transaction: `INSERT INTO nodes ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
@@ -115,35 +120,89 @@ impl NodeRepo for SqliteNodes {
     /// `s.spec.usage_permille`, `inbounds_json(&s.spec)`, `s.spec.enabled`, `s.created_at.secs()`, `s.updated_at.secs()`),
     /// then `write_events(&mut tx, events)`, then commit.
     async fn save(&self, node: &Node, events: &[Envelope]) -> Result<()> {
-        todo!()
+        let s = node.state();
+        let mut tx = self.0.begin().await?;
+        sqlx::query(
+            "INSERT INTO nodes (id, name, address, api_port, cert_sha256, usage_permille, inbounds, enabled, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name, address = excluded.address, api_port = excluded.api_port, cert_sha256 = excluded.cert_sha256,
+             usage_permille = excluded.usage_permille, inbounds = excluded.inbounds, enabled = excluded.enabled, updated_at = excluded.updated_at"
+        )
+        .bind(s.id.0)
+        .bind(&s.spec.name)
+        .bind(&s.spec.address)
+        .bind(i64::from(s.spec.api_port))
+        .bind(&s.spec.cert_sha256)
+        .bind(s.spec.usage_permille)
+        .bind(inbounds_json(&s.spec))
+        .bind(s.spec.enabled)
+        .bind(s.created_at.secs())
+        .bind(s.updated_at.secs())
+        .execute(&mut *tx)
+        .await?;
+        write_events(&mut tx, events).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// In one transaction: `DELETE FROM nodes WHERE id = ?`, `write_events`, commit.
     async fn delete(&self, id: NodeId, events: &[Envelope]) -> Result<()> {
-        todo!()
+        let mut tx = self.0.begin().await?;
+        sqlx::query("DELETE FROM nodes WHERE id = ?")
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+        write_events(&mut tx, events).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// `SELECT last_seq FROM nodes WHERE id = ?` with `query_scalar::<_, i64>` and `fetch_optional`; 0 when missing;
     /// `u64::try_from(v).unwrap_or(0)`.
     async fn last_seq(&self, id: NodeId) -> Result<u64> {
-        todo!()
+        let v = sqlx::query_scalar::<_, i64>("SELECT last_seq FROM nodes WHERE id = ?")
+            .bind(id.0)
+            .fetch_optional(&self.0)
+            .await?;
+        Ok(v.map_or(0, |v| u64::try_from(v).unwrap_or(u64::MAX)))
     }
 
     /// `UPDATE nodes SET last_seq = ? WHERE id = ?`, binding `i64::try_from(seq).unwrap_or(i64::MAX)`.
     async fn set_last_seq(&self, id: NodeId, seq: u64) -> Result<()> {
-        todo!()
+        sqlx::query("UPDATE nodes SET last_seq = ? WHERE id = ?")
+            .bind(i64::try_from(seq).unwrap_or(i64::MAX))
+            .bind(id.0)
+            .execute(&self.0)
+            .await?;
+        Ok(())
     }
 
     /// `SELECT health_connected, health_error, health_checked_at, health_seen_at, health_info FROM nodes WHERE id = ?`
     /// as `HealthRow` with `fetch_optional`; `Ok(row.and_then(to_health))`.
     async fn health(&self, id: NodeId) -> Result<Option<NodeHealth>> {
-        todo!()
+        let row = sqlx::query_as::<_, HealthRow>("SELECT health_connected, health_error, health_checked_at, health_seen_at, health_info FROM nodes WHERE id = ?")
+            .bind(id.0)
+            .fetch_optional(&self.0)
+            .await?;
+        Ok(row.and_then(to_health))
     }
 
     /// `UPDATE nodes SET health_connected = ?, health_error = ?, health_checked_at = ?, health_seen_at = ?, health_info = ? WHERE id = ?`
     /// binding `h.connected`, `h.error.as_deref()`, `h.checked_at.secs()`, `h.seen_at.map(|t| t.secs())`, `h.info.as_ref().map(info_json)`, `id.0`.
     async fn set_health(&self, id: NodeId, h: &NodeHealth) -> Result<()> {
-        todo!()
+        sqlx::query(
+            "UPDATE nodes SET health_connected = ?, health_error = ?, health_checked_at = ?, health_seen_at = ?, health_info = ? WHERE id = ?"
+        )
+        .bind(h.connected)
+        .bind(h.error.as_deref())
+        .bind(h.checked_at.secs())
+        .bind(h.seen_at.map(|t| t.secs()))
+        .bind(h.info.as_ref().map(info_json))
+        .bind(id.0)
+        .execute(&self.0)
+        .await?;
+        Ok(())
     }
 }
 

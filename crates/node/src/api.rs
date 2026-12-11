@@ -1,5 +1,3 @@
-//! The node's API under `/v1` (see `panel-node-proto` for the contract).
-
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -84,22 +82,31 @@ fn next_seq(last: u64) -> u64 {
 /// Every spec through `WireInbound::to_spec()?` (a bad one fails the whole request), then
 /// `s.core.set_inbounds(&specs).await?`; 204.
 async fn set_inbounds(State(s): State<Shared>, Json(inbounds): Json<Vec<WireInbound>>) -> ApiResult<StatusCode> {
-    todo!()
+    let specs = inbounds.iter().map(|w| w.to_spec()).collect::<anyhow::Result<Vec<_>>>()?;
+    s.core.set_inbounds(&specs).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Every user through `core_user`, `s.core.set_users(&users).await?`, then `*s.users.lock().await = users.len()`; 204.
 async fn set_users(State(s): State<Shared>, Json(users): Json<Vec<WireUser>>) -> ApiResult<StatusCode> {
-    todo!()
+    let users: Vec<CoreUser> = users.into_iter().map(core_user).collect();
+    s.core.set_users(&users).await?;
+    *s.users.lock().await = users.len();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `s.core.upsert_user(&core_user(user)).await?`; 204.
 async fn upsert_user(State(s): State<Shared>, Json(user): Json<WireUser>) -> ApiResult<StatusCode> {
-    todo!()
+    s.core.upsert_user(&core_user(user)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `s.core.remove_user(key).await?` for every key of `keys.keys`; 204.
 async fn remove_users(State(s): State<Shared>, Json(keys): Json<Keys>) -> ApiResult<StatusCode> {
-    todo!()
+    for key in keys.keys {
+        s.core.remove_user(&key).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Forgets what the panel acknowledged, takes the core's new traffic as a new batch and hands
@@ -121,7 +128,9 @@ async fn traffic(State(s): State<Shared>, Json(req): Json<TrafficRequest>) -> Ap
 
 /// `s.core.online().await?`, each `CoreOnline` into `WireOnline { key, connections, ips }`.
 async fn online(State(s): State<Shared>) -> ApiResult<Json<Vec<WireOnline>>> {
-    todo!()
+    let online = s.core.online().await?;
+    let list = online.into_iter().map(|o| WireOnline { key: o.key, connections: o.connections, ips: o.ips }).collect();
+    Ok(Json(list))
 }
 
 /// The machine now: CPU and memory from `sysinfo::System`, bytes through every interface from
