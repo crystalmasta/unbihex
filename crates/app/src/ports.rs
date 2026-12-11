@@ -231,8 +231,11 @@ pub trait Core: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutboxItem {
     pub id: i64,
+    pub at: UnixTime,
     pub kind: String,
     pub user: Option<UserId>,
+    /// [`Envelope::payload`].
+    pub payload: Value,
 }
 
 /// The outbox read by consumers, each with its own cursor.

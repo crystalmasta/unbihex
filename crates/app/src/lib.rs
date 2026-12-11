@@ -11,6 +11,7 @@ pub mod formats;
 pub mod iam;
 pub mod limiter;
 pub mod network;
+pub mod notices;
 pub mod portal;
 pub mod prefs;
 pub mod subscription;

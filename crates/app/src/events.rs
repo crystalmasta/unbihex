@@ -100,9 +100,28 @@ impl Envelope {
         }
     }
 
-    /// The event as JSON for the outbox.
+    /// The event as JSON for the outbox and webhooks: `kind`, `at`, `user_id`, `actor_id`,
+    /// `actor` (name), `target` and `details` (what the audit log says, the statuses of a
+    /// status change, the threshold of a reminder). Never secrets, never addresses.
     pub fn payload(&self) -> Value {
-        json!({ "kind": self.kind(), "event": format!("{:?}", self.event) })
+        let (target, mut details) = match audit_record(&self.event) {
+            Some(r) => (r.target, r.details.unwrap_or_else(|| json!({}))),
+            None => (None, json!({})),
+        };
+        match &self.event {
+            DomainEvent::Subscribers(UserEvent::StatusChanged { from, to, .. }) => details = json!({ "from": from.as_str(), "to": to.as_str() }),
+            DomainEvent::Subscribers(UserEvent::Reminded { kind, threshold, .. }) => details = json!({ "kind": kind.as_str(), "threshold": threshold }),
+            _ => {}
+        }
+        json!({
+            "kind": self.kind(),
+            "at": self.at.secs(),
+            "user_id": self.user().map(|u| u.0),
+            "actor_id": self.actor.map(|a| a.0),
+            "actor": self.actor_name,
+            "target": target,
+            "details": details,
+        })
     }
 }
 
