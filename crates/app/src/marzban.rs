@@ -3,7 +3,7 @@
 //! and Marzban subscription links keep working too until a link of the user is reissued.
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use panel_catalog::{Plan, PlanSpec};
 use panel_iam::{Admin, AdminQuota, NewAdmin, PasswordHash, Role};
@@ -188,9 +188,10 @@ impl App {
     }
 
     /// Brings a Marzban database in. Names already taken here are left out (and listed);
-    /// users of unknown admins go to `fallback_owner`. Templates become plans, next plans
-    /// become plans in the user's queue (one plan per distinct limit and duration).
-    pub async fn import_marzban(&self, dump: &MarzbanDump, fallback_owner: AdminId) -> AppResult<ImportReport> {
+    /// users of unknown admins go to `fallback_owner` (default: the first owner, which may be a
+    /// Marzban sudo admin just brought in). Templates become plans, next plans become plans in
+    /// the user's queue (one plan per distinct limit and duration).
+    pub async fn import_marzban(&self, dump: &MarzbanDump, fallback_owner: Option<AdminId>) -> AppResult<ImportReport> {
         let now = self.now();
         let mut report = ImportReport::default();
         if let Some(secret) = &dump.jwt_secret {
@@ -227,6 +228,19 @@ impl App {
             admin_ids.insert(a.id, admin.id());
             report.admins += 1;
         }
+
+        let fallback_owner = match fallback_owner {
+            Some(a) => a,
+            None => self
+                .admins
+                .list(0, 100_000, None)
+                .await?
+                .0
+                .into_iter()
+                .find(Admin::is_active_owner)
+                .map(|a| a.id())
+                .ok_or_else(|| AppError::invalid("No owner: set OWNER_USERNAME and OWNER_PASSWORD, or import a Marzban sudo admin"))?,
+        };
 
         // Plans: templates by name, next plans by (limit, days).
         for t in &dump.templates {
@@ -338,6 +352,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use base64::engine::general_purpose::STANDARD;
+
     use super::*;
 
     /// Made like Marzban 0.8.4 does (`create_subscription_token`).

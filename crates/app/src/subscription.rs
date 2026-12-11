@@ -90,6 +90,18 @@ impl App {
         self.active_links(id).await
     }
 
+    /// A user's share links (what the `links` format lists), for admins who see the user.
+    pub async fn user_share_links(&self, actor: &Actor, id: UserId) -> AppResult<Vec<String>> {
+        let user = self.get_user(actor, id).await?;
+        Ok(self.share_entries(&user, self.now()).await?.iter().map(formats::vless_link).collect())
+    }
+
+    /// A user by name, for admins who see the user.
+    pub async fn find_user(&self, actor: &Actor, username: &str) -> AppResult<User> {
+        let user = self.users.by_username(username).await?.ok_or_else(|| AppError::not_found("User not found"))?;
+        self.get_user(actor, user.id()).await
+    }
+
     pub async fn reissue_subscription(&self, actor: &Actor, id: UserId) -> AppResult<String> {
         self.get_user(actor, id).await?;
         let link = self.reissue(id).await?;

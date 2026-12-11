@@ -94,6 +94,17 @@ struct Args {
     /// Which listeners to run.
     #[arg(long, value_enum, default_value_t = Role::All)]
     role: Role,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Brings a Marzban 0.8 database (SQLite) in and exits; the panel's database is the usual one.
+    ImportMarzban {
+        /// Path of Marzban's `db.sqlite3`.
+        path: String,
+    },
 }
 
 #[tokio::main]
@@ -124,6 +135,16 @@ async fn main() -> anyhow::Result<()> {
     if let Some((user, pass)) = &cfg.owner {
         app.bootstrap_owner(user, pass).await.map_err(|e| anyhow::anyhow!("owner {user}: {}", e.message))?;
     }
+    if let Some(Command::ImportMarzban { path }) = &args.command {
+        let dump = panel_infra::read_marzban(path).await?;
+        let report = app.import_marzban(&dump, None).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        println!("imported: {} admins, {} plans, {} users", report.admins, report.plans, report.users);
+        for (name, why) in &report.skipped {
+            println!("skipped {name}: {why}");
+        }
+        core.shutdown().await;
+        return Ok(());
+    }
     // The core starts from the whole desired state; the jobs keep it there.
     if let Err(e) = app.sync_core().await {
         tracing::warn!("first core sync: {}", e.message);
@@ -134,7 +155,7 @@ async fn main() -> anyhow::Result<()> {
     if args.role != Role::Public {
         let l = tokio::net::TcpListener::bind(cfg.admin_listen).await?;
         tracing::info!("admin API on http://{}", cfg.admin_listen);
-        let router = panel_api::admin_router(app.clone());
+        let router = panel_api::admin_router_with(app.clone(), cfg.marzban_compat);
         servers.spawn(async move { axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await });
     }
     if args.role != Role::Admin {

@@ -4,6 +4,7 @@
 //! a 500).
 
 mod access_convert;
+pub mod compat;
 mod convert;
 pub mod dto;
 mod net_convert;
@@ -108,7 +109,16 @@ impl FromRequestParts<Shared> for Auth {
 
 /// The admin listener: API v1 (the admin UI comes in stage 9).
 pub fn admin_router(app: Shared) -> Router {
-    observe::layer(Router::new().nest("/api/v1", v1::routes()).with_state(app))
+    admin_router_with(app, false)
+}
+
+/// The admin listener; `marzban_compat` adds the Marzban API under `/api` (see [`compat`]).
+pub fn admin_router_with(app: Shared, marzban_compat: bool) -> Router {
+    let mut r = Router::new().nest("/api/v1", v1::routes());
+    if marzban_compat {
+        r = r.nest("/api", compat::routes());
+    }
+    observe::layer(r.with_state(app))
 }
 
 /// The public listener: subscriptions and the client portal, `per_minute` requests per client

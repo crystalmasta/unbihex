@@ -2235,6 +2235,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "chrono",
  "http-body-util",
  "panel-app",
  "panel-catalog",
@@ -3907,6 +3908,7 @@ dependencies = [
  "rcgen",
  "rustls-pki-types",
  "serde_json",
+ "sha2",
  "sqlx",
  "tokio",
  "tower",

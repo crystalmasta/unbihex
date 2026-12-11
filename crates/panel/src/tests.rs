@@ -1162,3 +1162,134 @@ mod notify {
         assert_eq!(app.deliver_due().await.unwrap(), 0);
     }
 }
+
+/// Stage 8: a Marzban database comes in; keys, traffic and next plans carry over; Marzban
+/// links keep working until reissued; the Marzban API answers old bots.
+mod marzban {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE;
+    use sha2::{Digest, Sha256};
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    use super::*;
+
+    const UUID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    /// A subscription token as Marzban 0.8.4 makes it.
+    fn mz_token(name: &str, at: i64, secret: &str) -> String {
+        let data = URL_SAFE.encode(format!("{name},{at}"));
+        let data = data.trim_end_matches('=');
+        let sig = URL_SAFE.encode(Sha256::digest(format!("{data}{secret}").as_bytes()));
+        format!("{data}{}", &sig[..10])
+    }
+
+    async fn form(app: &Router, uri: &str, body: &str) -> (StatusCode, Value) {
+        let req = Request::builder().method("POST").uri(uri).header("content-type", "application/x-www-form-urlencoded").body(Body::from(body.to_owned())).unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    async fn marzban_db(hash: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("marzban-{}.sqlite3", rand_id()));
+        let pool = SqlitePoolOptions::new().connect(&format!("sqlite://{}?mode=rwc", path.display())).await.unwrap();
+        for stmt in include_str!("../../../docs/marzban-0.8.4-schema.sql").split(';').filter(|s| s.contains("CREATE")) {
+            sqlx::query(stmt).execute(&pool).await.unwrap();
+        }
+        let admins = [(1, "mzroot", 1, Some(777)), (2, "seller", 0, None), (3, "root", 1, None)];
+        for (id, name, sudo, tg) in admins {
+            sqlx::query("INSERT INTO admins (id, username, hashed_password, is_sudo, telegram_id, created_at) VALUES (?, ?, ?, ?, ?, '2024-01-01 00:00:00')")
+                .bind(id).bind(name).bind(hash).bind(sudo).bind(tg).execute(&pool).await.unwrap();
+        }
+        let users = [
+            (1, "alice", "active", 100, Some(1000), Some(4_000_000_000i64), Some(2), None),
+            (2, "bob", "on_hold", 0, None, None, Some(1), Some(30 * 86_400)),
+            (3, "carl", "limited", 2000, Some(1000), None, None, None),
+            (4, "x", "active", 0, None, None, None, None),
+        ];
+        for (id, name, status, used, limit, expire, admin, hold) in users {
+            sqlx::query("INSERT INTO users (id, username, status, used_traffic, data_limit, data_limit_reset_strategy, expire, admin_id, on_hold_expire_duration, created_at) VALUES (?, ?, ?, ?, ?, 'no_reset', ?, ?, ?, '2024-01-01 00:00:00')")
+                .bind(id).bind(name).bind(status).bind(used).bind(limit).bind(expire).bind(admin).bind(hold).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO user_usage_logs (user_id, used_traffic_at_reset, reset_at) VALUES (1, 500, '2024-02-01 00:00:00')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO proxies (user_id, type, settings) VALUES (1, 'VLESS', ?), (1, 'Trojan', '{\"password\": \"trpass\"}')")
+            .bind(format!("{{\"id\": \"{UUID}\", \"flow\": \"xtls-rprx-vision\"}}")).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO next_plans (user_id, data_limit, expire, add_remaining_traffic, fire_on_either) VALUES (3, 5368709120, 2592000, 0, 1)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO user_templates (name, data_limit, expire_duration) VALUES ('Basic', 10737418240, 2592000)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO jwt (secret_key) VALUES ('mzsecret')").execute(&pool).await.unwrap();
+        pool.close().await;
+        path
+    }
+
+    fn rand_id() -> u128 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    }
+
+    #[tokio::test]
+    async fn a_marzban_database_moves_in() {
+        let (admin, public, app) = app().await;
+        let hash = app.hasher.hash(&panel_iam::PlainPassword::new("mzpass123").unwrap()).await.unwrap();
+        let path = marzban_db(&hash.0).await;
+        let dump = panel_infra::read_marzban(path.to_str().unwrap()).await.unwrap();
+        let report = app.import_marzban(&dump, None).await.unwrap();
+        assert_eq!((report.admins, report.plans, report.users), (2, 2, 3), "{report:?}");
+        assert!(report.skipped.iter().any(|(n, _)| n == "root"));
+        assert!(report.skipped.iter().any(|(n, _)| n == "x"));
+
+        let t = token(&admin, OWNER.0, OWNER.1).await;
+        let (_, page) = call(&admin, "GET", "/api/v1/users?search=alice", Some(&t), None).await;
+        let alice = &page["items"][0];
+        let secret = |p: &str| alice["credentials"].as_array().unwrap().iter().find(|c| c["protocol"] == p).unwrap()["secret"].as_str().unwrap().to_owned();
+        assert_eq!((secret("vless"), secret("trojan")), (UUID.to_owned(), "trpass".to_owned()), "keys stay");
+        assert_eq!((alice["used_traffic"].as_i64(), alice["lifetime_traffic"].as_i64(), alice["status"].as_str()), (Some(100), Some(600), Some("active")));
+        let (_, seller_page) = call(&admin, "GET", "/api/v1/admins", Some(&t), None).await;
+        let seller_id = seller_page["items"].as_array().unwrap().iter().find(|a| a["username"] == "seller").unwrap()["id"].clone();
+        assert_eq!(alice["owner_id"], seller_id);
+        let (_, page) = call(&admin, "GET", "/api/v1/users?search=bob", Some(&t), None).await;
+        assert_eq!((page["items"][0]["status"].as_str(), page["items"][0]["on_hold_duration"].as_i64()), (Some("on_hold"), Some(30 * 86_400)));
+
+        // carl ran out: the next plan from Marzban starts.
+        app.enforce_time().await.unwrap();
+        let (_, page) = call(&admin, "GET", "/api/v1/users?search=carl", Some(&t), None).await;
+        assert_eq!((page["items"][0]["status"].as_str(), page["items"][0]["data_limit"].as_i64()), (Some("active"), Some(5_368_709_120)));
+
+        // The imported Marzban sudo admin logs in with its old password.
+        token(&admin, "mzroot", "mzpass123").await;
+
+        // Marzban links work until a link is reissued here.
+        let link = mz_token("alice", 1_700_000_000, "mzsecret");
+        assert_eq!(call(&public, "GET", &format!("/sub/{link}"), None, None).await.0, StatusCode::OK);
+        assert_eq!(call(&public, "GET", &format!("/sub/{}", mz_token("alice", 1_700_000_000, "guess")), None, None).await.0, StatusCode::NOT_FOUND);
+        let id = alice["id"].as_i64().unwrap();
+        assert_eq!(call(&admin, "POST", &format!("/api/v1/users/{id}/subscriptions/reissue"), Some(&t), None).await.0, StatusCode::OK);
+        assert_eq!(call(&public, "GET", &format!("/sub/{link}"), None, None).await.0, StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn old_bots_talk_the_marzban_api() {
+        let (_, _, app) = app().await;
+        let admin = panel_api::admin_router_with(app.clone(), true);
+        assert_eq!(form(&admin, "/api/admin/token", "username=root&password=wrong").await.0, StatusCode::UNAUTHORIZED);
+        let (s, tok) = form(&admin, "/api/admin/token", "username=root&password=rootpass1").await;
+        assert_eq!((s, tok["token_type"].as_str()), (StatusCode::OK, Some("bearer")));
+        let t = tok["access_token"].as_str().unwrap().to_owned();
+        assert_eq!(call(&admin, "GET", "/api/admin", Some(&t), None).await.1["is_sudo"], true);
+
+        let (s, u) = call(&admin, "POST", "/api/user", Some(&t), Some(json!({ "username": "zed", "data_limit": 0, "expire": 0, "proxies": { "vless": {} } }))).await;
+        assert_eq!(s, StatusCode::OK, "{u}");
+        assert_eq!((u["data_limit"].clone(), u["expire"].clone(), u["status"].as_str()), (Value::Null, Value::Null, Some("active")));
+        assert_eq!(u["proxies"]["vless"]["id"].as_str().map(str::len), Some(36));
+        let (_, u) = call(&admin, "PUT", "/api/user/zed", Some(&t), Some(json!({ "status": "disabled", "data_limit": 1073741824 }))).await;
+        assert_eq!((u["status"].as_str(), u["data_limit"].as_i64()), (Some("disabled"), Some(1_073_741_824)));
+        let (_, list) = call(&admin, "GET", "/api/users?limit=10", Some(&t), None).await;
+        assert_eq!(list["total"], 1);
+        assert_eq!(call(&admin, "GET", "/api/system", Some(&t), None).await.1["total_user"], 1);
+        assert_eq!(call(&admin, "DELETE", "/api/user/zed", Some(&t), None).await.0, StatusCode::OK);
+        assert_eq!(call(&admin, "GET", "/api/user/zed", Some(&t), None).await.0, StatusCode::NOT_FOUND);
+        // Without the switch the Marzban API is not there.
+        let plain = panel_api::admin_router(app.clone());
+        assert_eq!(call(&plain, "GET", "/api/admin", Some(&t), None).await.0, StatusCode::NOT_FOUND);
+    }
+}

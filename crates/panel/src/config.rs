@@ -26,6 +26,8 @@ pub struct Config {
     pub public_trust_proxy: bool,
     /// `PANEL_LOCAL_CORE=false` when only nodes run the core; `true` by default.
     pub local_core: bool,
+    /// `MARZBAN_COMPAT_API=true`: the Marzban API under `/api` on the admin listener.
+    pub marzban_compat: bool,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -57,6 +59,7 @@ impl Config {
             public_rate_per_minute: parsed("PUBLIC_RATE_PER_MINUTE", 120)?,
             public_trust_proxy: parsed("PUBLIC_TRUST_PROXY", false)?,
             local_core: parsed("PANEL_LOCAL_CORE", true)?,
+            marzban_compat: parsed("MARZBAN_COMPAT_API", false)?,
         })
     }
 }

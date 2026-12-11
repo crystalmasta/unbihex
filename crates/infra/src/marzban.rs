@@ -78,35 +78,43 @@ async fn has_table(pool: &SqlitePool, name: &str) -> Result<bool> {
 
 /// `SELECT id, username, hashed_password, is_sudo, telegram_id FROM admins ORDER BY id` as `AdminRow`.
 async fn admin_rows(pool: &SqlitePool) -> Result<Vec<AdminRow>> {
-    todo!()
+    Ok(sqlx::query_as::<_, AdminRow>("SELECT id, username, hashed_password, is_sudo, telegram_id FROM admins ORDER BY id").fetch_all(pool).await?)
 }
 
 /// `SELECT id, username, status, used_traffic, data_limit, data_limit_reset_strategy, expire, admin_id, note,
 /// online_at, on_hold_expire_duration, on_hold_timeout, auto_delete_in_days, created_at, last_status_change,
 /// sub_revoked_at FROM users ORDER BY id` as `UserRow`.
 async fn user_rows(pool: &SqlitePool) -> Result<Vec<UserRow>> {
-    todo!()
-}
-
-/// `SELECT user_id, type, settings FROM proxies WHERE user_id IS NOT NULL ORDER BY id` as `ProxyRow`.
-async fn proxy_rows(pool: &SqlitePool) -> Result<Vec<ProxyRow>> {
-    todo!()
+    Ok(sqlx::query_as::<_, UserRow>(
+        "SELECT id, username, status, used_traffic, data_limit, data_limit_reset_strategy, expire, admin_id, note, \
+         online_at, on_hold_expire_duration, on_hold_timeout, auto_delete_in_days, created_at, last_status_change, \
+         sub_revoked_at FROM users ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await?)
 }
 
 /// `SELECT user_id, COALESCE(SUM(used_traffic_at_reset), 0) FROM user_usage_logs WHERE user_id IS NOT NULL GROUP BY user_id`
 /// as `(i64, i64)` with `query_as`.
 async fn reset_sums(pool: &SqlitePool) -> Result<Vec<(i64, i64)>> {
-    todo!()
+    Ok(sqlx::query_as::<_, (i64, i64)>(
+        "SELECT user_id, COALESCE(SUM(used_traffic_at_reset), 0) FROM user_usage_logs WHERE user_id IS NOT NULL GROUP BY user_id"
+    ).fetch_all(pool).await?)
+}
+
+/// `SELECT user_id, type, settings FROM proxies WHERE user_id IS NOT NULL ORDER BY id` as `ProxyRow`.
+async fn proxy_rows(pool: &SqlitePool) -> Result<Vec<ProxyRow>> {
+    Ok(sqlx::query_as::<_, ProxyRow>("SELECT user_id, type, settings FROM proxies WHERE user_id IS NOT NULL ORDER BY id").fetch_all(pool).await?)
 }
 
 /// `SELECT user_id, data_limit, expire, add_remaining_traffic FROM next_plans ORDER BY id` as `NextPlanRow`.
 async fn next_plan_rows(pool: &SqlitePool) -> Result<Vec<NextPlanRow>> {
-    todo!()
+    Ok(sqlx::query_as::<_, NextPlanRow>("SELECT user_id, data_limit, expire, add_remaining_traffic FROM next_plans ORDER BY id").fetch_all(pool).await?)
 }
 
 /// `SELECT name, data_limit, expire_duration FROM user_templates ORDER BY id` as `TemplateRow`.
 async fn template_rows(pool: &SqlitePool) -> Result<Vec<TemplateRow>> {
-    todo!()
+    Ok(sqlx::query_as::<_, TemplateRow>("SELECT name, data_limit, expire_duration FROM user_templates ORDER BY id").fetch_all(pool).await?)
 }
 
 /// Everything the importer takes from the database at `path`, opened read-only.
