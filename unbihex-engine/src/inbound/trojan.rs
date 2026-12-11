@@ -18,8 +18,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use super::ct_eq;
-use super::users::Entry;
+use super::users::{Entry, UserRegistry};
 use crate::address::{TargetAddr, read_socks_addr};
 use crate::dispatcher::Dispatcher;
 use crate::error::{Error, Result};
@@ -33,28 +32,19 @@ const MAX_UDP_FLOWS: usize = 256;
 const UDP_QUEUE: usize = 64;
 
 /// A parsed Trojan request.
-#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Request {
-    /// Index into the user table.
-    pub user: usize,
+    pub user: Arc<Entry>,
     pub command: u8,
     pub target: TargetAddr,
 }
 
-/// Reads the request header exactly. The password hash is compared with every user's
-/// without stopping early, so timing says nothing about which user matched.
-pub(crate) async fn read_request<S: AsyncRead + Unpin>(s: &mut S, users: &[Arc<Entry>]) -> Result<Request> {
+/// Reads the request header exactly. The user is found by the password hash in the table's
+/// index (a keyed hash map: one lookup however many users; the hash is of a password the
+/// client knows, so the lookup's timing gives nothing away).
+pub(crate) async fn read_request<S: AsyncRead + Unpin>(s: &mut S, users: &UserRegistry) -> Result<Request> {
     let mut hash = [0u8; 56];
     s.read_exact(&mut hash).await?;
-    let mut found = None;
-    for (i, u) in users.iter().enumerate() {
-        if let Some(h) = &u.trojan
-            && ct_eq(&hash, h)
-        {
-            found = Some(i);
-        }
-    }
-    let user = found.ok_or_else(|| Error::protocol("trojan: unknown user"))?;
+    let user = users.trojan_user(&hash).ok_or_else(|| Error::protocol("trojan: unknown user"))?;
     crlf(s).await?;
     let command = s.read_u8().await?;
     if command != CMD_CONNECT && command != CMD_UDP {
@@ -182,21 +172,19 @@ mod tests {
     use crate::inbound::users::UserSpec;
     use crate::outbound::trojan::{encode_request, password_hash};
 
-    fn users() -> Vec<Arc<Entry>> {
-        ["one", "two"]
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let spec = UserSpec {
-                    key: format!("u{i}"),
-                    id: format!("00000000-0000-0000-0000-00000000000{i}"),
-                    flow: String::new(),
-                    max_ips: None,
-                    trojan: Some((*p).to_owned()),
-                };
-                Arc::new(Entry::new(spec).unwrap())
-            })
-            .collect()
+    fn users() -> UserRegistry {
+        let r = UserRegistry::new();
+        for (i, p) in ["one", "two"].iter().enumerate() {
+            let spec = UserSpec {
+                key: format!("u{i}"),
+                id: format!("00000000-0000-0000-0000-00000000000{i}"),
+                flow: String::new(),
+                max_ips: None,
+                trojan: Some((*p).to_owned()),
+            };
+            r.upsert(spec).unwrap();
+        }
+        r
     }
 
     #[tokio::test]
@@ -206,7 +194,7 @@ mod tests {
         wire.extend_from_slice(b"payload");
         let mut r = &wire[..];
         let req = read_request(&mut r, &users()).await.unwrap();
-        assert_eq!(req, Request { user: 1, command: CMD_CONNECT, target });
+        assert_eq!((req.user.spec.key.as_str(), req.command, req.target), ("u1", CMD_CONNECT, target));
         assert_eq!(r, b"payload", "the payload stays unread");
 
         let bad = encode_request(&password_hash("three"), CMD_CONNECT, &TargetAddr::new(Address::Domain("example.com".into()), 443)).unwrap();

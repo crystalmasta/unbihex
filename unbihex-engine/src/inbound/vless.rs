@@ -235,10 +235,10 @@ async fn accept(
             Handshake::Fallback(tcp, prefix) => return Ok(Accepted::Fallback(tcp, prefix)),
         },
     };
-    let users = server.users.snapshot();
     if server.protocol == ServerProtocol::Trojan {
-        return accept_trojan(server, tls, peer, &users).await;
+        return accept_trojan(server, tls, peer).await;
     }
+    let users = server.users.snapshot();
     let req = read_request(&mut tls, &users).await?;
     let user = users[req.user].clone();
     if req.vision && !user.vision {
@@ -302,9 +302,9 @@ async fn accept(
 }
 
 /// The Trojan request after the handshake; Trojan has no response header.
-async fn accept_trojan(server: &VlessServer, mut tls: TlsRecordStream, peer: SocketAddr, users: &[Arc<Entry>]) -> Result<Accepted> {
-    let req = super::trojan::read_request(&mut tls, users).await?;
-    let user = users[req.user].clone();
+async fn accept_trojan(server: &VlessServer, mut tls: TlsRecordStream, peer: SocketAddr) -> Result<Accepted> {
+    let req = super::trojan::read_request(&mut tls, &server.users).await?;
+    let user = req.user;
     tls.set_bulk();
     let stream: BoxStream = Box::new(Counted::new(tls, user.clone()));
     let conn = if req.command == super::trojan::CMD_CONNECT {

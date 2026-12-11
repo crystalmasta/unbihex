@@ -1489,7 +1489,7 @@ The programmatic interface of `Instance` with the `server` feature (`inbound/use
 - **Trojan** (`inbound/trojan.rs`): `"protocol": "trojan"` in `VlessInboundConfig` — the same listener, TLS or REALITY,
   user table, traffic counting, address limit and kicks, another request: `hex(SHA-224(password)) | CRLF | cmd | atyp |
   addr | port | CRLF`. The password is `UserSpec::trojan` (users without one cannot use Trojan; one password, one user);
-  the hash is compared with every entry without stopping early. Commands: CONNECT (1) and UDP (3); a UDP connection
+  the user is found by the password hash in the table's index (one lookup in a keyed hash map, however many users). Commands: CONNECT (1) and UDP (3); a UDP connection
   may send packets to many destinations (`atyp | addr | port | len(be16) | CRLF | payload`), each destination is a
   flow of its own through the dispatcher, and replies name where they came from. Trojan has no response header;
   Trojan mux (0x7f) is not supported. Trojan users come only from the table (not from the config). Everything after

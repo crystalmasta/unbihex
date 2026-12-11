@@ -150,6 +150,8 @@ impl Drop for ConnGuard {
 pub struct UserRegistry {
     /// Readers (every handshake) take a snapshot without locking.
     table: ArcSwap<Vec<Arc<Entry>>>,
+    /// Users by hex(SHA-224(Trojan password)), stored together with `table`.
+    trojan: ArcSwap<HashMap<[u8; 56], Arc<Entry>>>,
     /// Serialises writers.
     write: Mutex<()>,
     /// Removed or replaced entries whose last bytes are not yet reported.
@@ -159,7 +161,7 @@ pub struct UserRegistry {
 
 impl Default for UserRegistry {
     fn default() -> Self {
-        UserRegistry { table: ArcSwap::from_pointee(Vec::new()), write: Mutex::new(()), retired: Mutex::new(Vec::new()), seq: AtomicU64::new(0) }
+        UserRegistry { table: ArcSwap::from_pointee(Vec::new()), trojan: ArcSwap::from_pointee(HashMap::new()), write: Mutex::new(()), retired: Mutex::new(Vec::new()), seq: AtomicU64::new(0) }
     }
 }
 
@@ -171,6 +173,11 @@ impl UserRegistry {
 
     pub(crate) fn snapshot(&self) -> Arc<Vec<Arc<Entry>>> {
         self.table.load_full()
+    }
+
+    /// The user whose Trojan password hashes to `hash`: one map lookup, however many users.
+    pub(crate) fn trojan_user(&self, hash: &[u8; 56]) -> Option<Arc<Entry>> {
+        self.trojan.load().get(hash).cloned()
     }
 
     /// Makes `specs` the whole table. Users whose spec did not change keep their
@@ -213,7 +220,9 @@ impl UserRegistry {
                 retired.push(e.clone());
             }
         }
+        let index: HashMap<[u8; 56], Arc<Entry>> = next.iter().filter_map(|e| e.trojan.map(|h| (h, e.clone()))).collect();
         self.table.store(Arc::new(next));
+        self.trojan.store(Arc::new(index));
         Ok(())
     }
 
