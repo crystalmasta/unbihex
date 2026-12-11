@@ -120,4 +120,12 @@ export function usageBar(used, limit) {
   return h('div.bar', h('i', { style: { width: `${p}%` } }));
 }
 
+/** An `<img>` of an SVG string (a data URL: allowed by the CSP, unlike inline SVG markup). */
+export function svgImage(svg, size = 220) {
+  const bytes = new TextEncoder().encode(svg);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return h('img', { src: `data:image/svg+xml;base64,${btoa(bin)}`, width: size, height: size, alt: 'QR' });
+}
+
 export function copy(text) { navigator.clipboard.writeText(text).then(() => toast('Скопировано')); }

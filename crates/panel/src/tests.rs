@@ -662,6 +662,9 @@ mod core_e2e {
         let (_, links) = call(&admin, "GET", &format!("/api/v1/users/{id}/subscriptions"), Some(&t), None).await;
         let link = links["links"][0].as_str().unwrap().to_owned();
         let token = link.rsplit('/').next().unwrap();
+        let (s_qr, qr) = call(&admin, "GET", &format!("/api/v1/users/{id}/subscriptions/qr"), Some(&t), None).await;
+        assert_eq!((s_qr, qr["link"].as_str()), (StatusCode::OK, Some(link.as_str())));
+        assert!(qr["svg"].as_str().unwrap().starts_with("<?xml") || qr["svg"].as_str().unwrap().contains("<svg"));
         let req = Request::builder().uri(format!("/sub/{token}?format=links")).body(Body::empty()).unwrap();
         let resp = public.clone().oneshot(req).await.unwrap();
         let body = resp.into_body().collect().await.unwrap().to_bytes();

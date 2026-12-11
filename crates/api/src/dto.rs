@@ -826,3 +826,16 @@ impl From<ProtocolDto> for panel_network::InboundProtocol {
         }
     }
 }
+
+/// A QR code of a subscription link, as SVG.
+#[derive(Debug, Serialize)]
+pub struct QrView {
+    pub link: String,
+    pub svg: String,
+}
+
+/// The QR code of `text` as SVG (dark modules on white, at least 256 px).
+pub fn qr_svg(text: &str) -> Result<String, crate::ApiError> {
+    let code = qrcode::QrCode::new(text.as_bytes()).map_err(|_| crate::ApiError::from(panel_app::AppError::invalid("The link is too long for a QR code")))?;
+    Ok(code.render::<qrcode::render::svg::Color<'_>>().min_dimensions(256, 256).dark_color(qrcode::render::svg::Color("#000000")).light_color(qrcode::render::svg::Color("#ffffff")).build())
+}

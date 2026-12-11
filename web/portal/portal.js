@@ -24,6 +24,13 @@ function h(spec, attrs, ...children) {
   return el;
 }
 
+function svgImage(svg) {
+  const bytes = new TextEncoder().encode(svg);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return h('img', { src: `data:image/svg+xml;base64,${btoa(bin)}`, width: 220, height: 220, alt: 'QR-код ссылки' });
+}
+
 function bytes(n) {
   if (n === null || n === undefined) return '∞';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -89,6 +96,7 @@ function loginView(info) {
 
 async function dashboard(info) {
   const [me, links, devices, usage] = await Promise.all([call('GET', '/me'), call('GET', '/subscription'), call('GET', '/devices'), call('GET', '/usage?days=30')]);
+  const qr = links.links.length ? await call('GET', '/subscription/qr').catch(() => null) : null;
   const used = me.data_limit ? Math.min(100, (me.used_traffic / me.data_limit) * 100) : 0;
   const total = usage.reduce((s, d) => s + d.up + d.down, 0);
   const max = Math.max(1, ...usage.map((d) => d.up + d.down));
@@ -104,6 +112,7 @@ async function dashboard(info) {
         h('div.stat', h('div.v', me.expire_at ? new Date(me.expire_at * 1000).toLocaleDateString() : (me.status === 'on_hold' ? 'после подключения' : 'бессрочно')), h('div.k', 'Действует до')),
         h('div.stat', h('div.v', `${devices.length}${me.device_limit ? ` / ${me.device_limit}` : ''}`), h('div.k', 'Устройств')))),
     h('div.card', h('h2', 'Ссылка для приложения'),
+      qr && svgImage(qr.svg),
       links.links.map((l) => h('div.row', h('span.mono.grow', l),
         h('button', { onclick: () => navigator.clipboard.writeText(l).then(() => toast('Скопировано')) }, 'Копировать'))),
       h('div.row', h('button', { onclick: async () => {

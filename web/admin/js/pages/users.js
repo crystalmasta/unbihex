@@ -4,7 +4,7 @@
 import { get, post, patch, del } from '../api.js';
 import {
   h, clear, attempt, toast, modal, confirmDo, table, field, values, num, bytes, gbToBytes, bytesToGb,
-  date, day, dateInput, fromDateInput, status, usageBar, chart, copy,
+  date, day, dateInput, fromDateInput, status, usageBar, chart, copy, svgImage,
 } from '../ui.js';
 
 const PAGE = 50;
@@ -107,9 +107,14 @@ async function openUser(id, plans, reload) {
 
       h('h2', 'Ссылки подписки'),
       h('div', subs && subs.links.length ? subs.links.map((l) => h('div.row', h('span.mono.grow', l), h('button', { onclick: () => copy(l) }, 'Копировать'))) : h('div.muted', 'Нет ссылок')),
-      h('div.row', h('button', { onclick: async () => {
-        if (confirmDo('Старые ссылки перестанут работать. Перевыпустить?') && await attempt(() => post(`/users/${id}/subscriptions/reissue`))) done('Новая ссылка готова');
-      } }, 'Перевыпустить ссылку')),
+      h('div.row',
+        h('button', { onclick: async () => {
+          const q = await attempt(() => get(`/users/${id}/subscriptions/qr`));
+          if (q) modal('QR-код подписки', h('div', svgImage(q.svg, 280), h('div.mono', q.link)));
+        } }, 'QR-код'),
+        h('button', { onclick: async () => {
+          if (confirmDo('Старые ссылки перестанут работать. Перевыпустить?') && await attempt(() => post(`/users/${id}/subscriptions/reissue`))) done('Новая ссылка готова');
+        } }, 'Перевыпустить ссылку')),
 
       h('h2', 'Действия'),
       h('div.row',

@@ -29,6 +29,7 @@ pub fn routes() -> Router<Shared> {
         .route("/portal/api/subscription", get(links))
         .route("/portal/api/subscription/reissue", post(reissue))
         .route("/portal/api/usage", get(usage))
+        .route("/portal/api/subscription/qr", get(qr))
 }
 
 /// A header as trimmed text; `None` when missing, empty or not text.
@@ -137,4 +138,11 @@ async fn reissue(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiRes
 async fn usage(State(app): State<Shared>, PortalAuth(p): PortalAuth, Query(q): Query<dto::UsageQuery>) -> ApiResult<Json<Vec<dto::DailyUsageView>>> {
     let days = app.portal_usage(&p, q.days.unwrap_or(30)).await?;
     Ok(Json(days.iter().map(dto::daily_view).collect()))
+}
+
+/// The QR code of the user's newest link.
+async fn qr(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiResult<Json<dto::QrView>> {
+    let link = app.portal_links(&p).await?.into_iter().next().ok_or_else(|| panel_app::AppError::not_found("No subscription link"))?;
+    let svg = dto::qr_svg(&link)?;
+    Ok(Json(dto::QrView { link, svg }))
 }

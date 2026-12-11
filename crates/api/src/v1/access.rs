@@ -14,6 +14,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/users/{id}/subscriptions", get(links))
         .route("/users/{id}/subscriptions/reissue", post(reissue))
+        .route("/users/{id}/subscriptions/qr", get(qr))
         .route("/users/{id}/devices", get(devices))
         .route("/users/{id}/devices/{did}", delete(delete_device))
         .route("/settings", get(get_settings).put(put_settings))
@@ -54,4 +55,11 @@ async fn get_settings(State(app): State<Shared>, Auth(actor): Auth) -> ApiResult
 async fn put_settings(State(app): State<Shared>, Auth(actor): Auth, Json(b): Json<PanelSettings>) -> ApiResult<Json<PanelSettings>> {
     let settings = app.set_panel_settings(&actor, b).await?;
     Ok(Json(settings))
+}
+
+/// The QR code of the user's newest link; 404 without one.
+async fn qr(State(app): State<Shared>, Auth(actor): Auth, Path(id): Path<i64>) -> ApiResult<Json<dto::QrView>> {
+    let link = app.user_subscriptions(&actor, UserId(id)).await?.into_iter().next().ok_or_else(|| panel_app::AppError::not_found("No subscription link"))?;
+    let svg = dto::qr_svg(&link)?;
+    Ok(Json(dto::QrView { link, svg }))
 }
