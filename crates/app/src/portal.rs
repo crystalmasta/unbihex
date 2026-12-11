@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 
 use hmac::{Hmac, Mac};
+use panel_iam::{PasswordHash, PlainPassword};
 use panel_kernel::{UnixTime, UserId};
 use panel_subscribers::{Device, PortalSession, User};
 use sha2::{Digest, Sha256};
 
-use crate::{App, AppError, AppResult};
+use crate::{Actor, App, AppError, AppResult};
 
 /// A logged-in user of the portal.
 #[derive(Clone, Debug)]
@@ -105,6 +106,73 @@ impl App {
         let tg = verify_telegram(fields, token, self.now())?;
         let user = self.users.by_telegram(tg).await?.ok_or_else(|| AppError::unauthorized("unknown_account", "No user has this Telegram account"))?;
         self.open_portal(user.id()).await
+    }
+
+    /// Login with the user name and the portal password (when the owner allows it). Failed
+    /// attempts are limited per address and name, and an unknown name or a user without a
+    /// password costs one bcrypt check like a wrong password, so timing does not tell them apart.
+    pub async fn portal_login_password(&self, username: &str, password: &str, ip: Option<&str>) -> AppResult<PortalLogin> {
+        if !self.panel_settings().await?.portal_password_login {
+            return Err(AppError::forbidden("Login with a password is off"));
+        }
+        let now = self.now();
+        let key = format!("portal-pw|{}|{}", ip.unwrap_or("-"), username.to_lowercase());
+        self.limiter.check(&key, now).map_err(AppError::too_many)?;
+        let user = self.users.by_username(username).await?;
+        let hash = match &user {
+            Some(u) => self.access.portal_password(u.id()).await?,
+            None => None,
+        };
+        let ok = match &hash {
+            Some(h) => self.hasher.verify(password, h).await,
+            None => {
+                let dummy = self.dummy_hash().await?;
+                self.hasher.verify(password, &dummy).await;
+                false
+            }
+        };
+        match user.filter(|_| ok) {
+            Some(u) => {
+                self.limiter.succeed(&key);
+                self.open_portal(u.id()).await
+            }
+            None => {
+                self.limiter.fail(&key, now);
+                Err(AppError::unauthorized("invalid_credentials", "Wrong name or password"))
+            }
+        }
+    }
+
+    /// A bcrypt hash of nothing anyone knows, made once: what a missing password is checked against.
+    async fn dummy_hash(&self) -> AppResult<PasswordHash> {
+        static DUMMY: std::sync::OnceLock<PasswordHash> = std::sync::OnceLock::new();
+        if let Some(h) = DUMMY.get() {
+            return Ok(h.clone());
+        }
+        let secret: String = panel_kernel::random_bytes::<24>(self.random.as_ref()).iter().map(|b| format!("{b:02x}")).collect();
+        let h = self.hasher.hash(&PlainPassword::new(&secret)?).await?;
+        Ok(DUMMY.get_or_init(|| h).clone())
+    }
+
+    /// The portal user sets (or, with `None`, removes) its own password.
+    pub async fn portal_set_password(&self, p: &PortalActor, password: Option<&str>) -> AppResult<()> {
+        self.store_portal_password(p.user.id(), password).await
+    }
+
+    /// An admin who sees the user sets or removes its portal password.
+    pub async fn set_user_portal_password(&self, actor: &Actor, id: UserId, password: Option<&str>) -> AppResult<()> {
+        self.get_user(actor, id).await?;
+        self.store_portal_password(id, password).await?;
+        tracing::info!(user = id.0, admin = actor.admin.username().as_str(), set = password.is_some(), "portal password changed");
+        Ok(())
+    }
+
+    async fn store_portal_password(&self, id: UserId, password: Option<&str>) -> AppResult<()> {
+        let hash = match password {
+            Some(p) => Some(self.hasher.hash(&PlainPassword::new(p)?).await?),
+            None => None,
+        };
+        Ok(self.access.set_portal_password(id, hash.as_ref(), self.now()).await?)
     }
 
     /// The user of a bearer token, else 401.

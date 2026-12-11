@@ -22,6 +22,8 @@ pub fn routes() -> Router<Shared> {
         .route("/portal/api/info", get(info))
         .route("/portal/api/login", post(login_link))
         .route("/portal/api/login/telegram", post(login_telegram))
+        .route("/portal/api/login/password", post(login_password))
+        .route("/portal/api/password", post(set_password))
         .route("/portal/api/logout", post(logout))
         .route("/portal/api/me", get(me))
         .route("/portal/api/devices", get(devices))
@@ -145,4 +147,16 @@ async fn qr(State(app): State<Shared>, PortalAuth(p): PortalAuth) -> ApiResult<J
     let link = app.portal_links(&p).await?.into_iter().next().ok_or_else(|| panel_app::AppError::not_found("No subscription link"))?;
     let svg = dto::qr_svg(&link)?;
     Ok(Json(dto::QrView { link, svg }))
+}
+
+/// `POST /portal/api/login/password`.
+async fn login_password(State(app): State<Shared>, Extension(ip): Extension<PeerIp>, Json(b): Json<dto::PortalPasswordLoginBody>) -> ApiResult<Json<PortalLoginView>> {
+    let login = app.portal_login_password(&b.username, &b.password, ip.0.map(|i| i.to_string()).as_deref()).await?;
+    Ok(Json(dto::portal_login_view(login)))
+}
+
+/// The logged-in user sets or removes its password; 204.
+async fn set_password(State(app): State<Shared>, PortalAuth(p): PortalAuth, Json(b): Json<dto::PortalPasswordBody>) -> ApiResult<StatusCode> {
+    app.portal_set_password(&p, b.password.as_deref()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

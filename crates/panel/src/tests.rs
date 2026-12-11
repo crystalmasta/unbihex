@@ -940,6 +940,32 @@ mod access {
     }
 
     #[tokio::test]
+    async fn the_portal_takes_a_password_when_allowed() {
+        let (admin, public, _) = app().await;
+        let (t, id) = setup(&admin).await;
+        let login = |name: &'static str, pass: &'static str| {
+            let public = public.clone();
+            async move { call(&public, "POST", "/portal/api/login/password", None, Some(json!({ "username": name, "password": pass }))).await }
+        };
+        assert_eq!(login("alice", "portalpass1").await.0, StatusCode::FORBIDDEN, "off by default");
+        let (_, mut s) = call(&admin, "GET", "/api/v1/settings", Some(&t), None).await;
+        s["portal_password_login"] = json!(true);
+        assert_eq!(call(&admin, "PUT", "/api/v1/settings", Some(&t), Some(s)).await.0, StatusCode::OK);
+        assert_eq!(login("alice", "portalpass1").await.0, StatusCode::UNAUTHORIZED, "no password yet");
+        assert_eq!(call(&admin, "POST", &format!("/api/v1/users/{id}/portal-password"), Some(&t), Some(json!({ "password": "short" }))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&admin, "POST", &format!("/api/v1/users/{id}/portal-password"), Some(&t), Some(json!({ "password": "portalpass1" }))).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(login("alice", "wrongpass1").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(login("nobody", "portalpass1").await.0, StatusCode::UNAUTHORIZED);
+        let (s, tok) = login("alice", "portalpass1").await;
+        assert_eq!(s, StatusCode::OK);
+        let pt = tok["token"].as_str().unwrap().to_owned();
+        assert_eq!(call(&public, "GET", "/portal/api/me", Some(&pt), None).await.1["username"], "alice");
+        // The user removes it.
+        assert_eq!(call(&public, "POST", "/portal/api/password", Some(&pt), Some(json!({ "password": null }))).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(login("alice", "portalpass1").await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn owners_set_how_subscriptions_look() {
         let (admin, public, _app) = app().await;
         let (t, id) = setup(&admin).await;

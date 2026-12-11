@@ -676,6 +676,7 @@ pub struct PortalInfoView {
     pub announcements: Vec<String>,
     pub link_login: bool,
     pub telegram_login: bool,
+    pub password_login: bool,
     /// The bot of the Telegram Login Widget.
     pub telegram_bot: Option<String>,
 }
@@ -838,4 +839,16 @@ pub struct QrView {
 pub fn qr_svg(text: &str) -> Result<String, crate::ApiError> {
     let code = qrcode::QrCode::new(text.as_bytes()).map_err(|_| crate::ApiError::from(panel_app::AppError::invalid("The link is too long for a QR code")))?;
     Ok(code.render::<qrcode::render::svg::Color<'_>>().min_dimensions(256, 256).dark_color(qrcode::render::svg::Color("#000000")).light_color(qrcode::render::svg::Color("#ffffff")).build())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PortalPasswordLoginBody {
+    pub username: String,
+    pub password: String,
+}
+
+/// A new portal password; `null` removes it.
+#[derive(Debug, Deserialize)]
+pub struct PortalPasswordBody {
+    pub password: Option<String>,
 }

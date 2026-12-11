@@ -3,6 +3,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use panel_app::ports::AccessRepo;
+use panel_iam::PasswordHash;
 use panel_kernel::{UnixTime, UserId};
 use panel_subscribers::{Device, DeviceInfo, PortalSession, Subscription};
 use sqlx::SqlitePool;
@@ -198,6 +199,28 @@ impl AccessRepo for SqliteAccess {
         .bind(s.revoked_at.map(|t| t.secs()))
         .execute(&self.0)
         .await?;
+        Ok(())
+    }
+
+    async fn portal_password(&self, user: UserId) -> Result<Option<PasswordHash>> {
+        let h: Option<String> = sqlx::query_scalar("SELECT hash FROM portal_passwords WHERE user_id = ?").bind(user.0).fetch_optional(&self.0).await?;
+        Ok(h.map(PasswordHash))
+    }
+
+    async fn set_portal_password(&self, user: UserId, hash: Option<&PasswordHash>, now: UnixTime) -> Result<()> {
+        match hash {
+            Some(h) => {
+                sqlx::query("INSERT INTO portal_passwords (user_id, hash, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET hash = excluded.hash, updated_at = excluded.updated_at")
+                    .bind(user.0)
+                    .bind(&h.0)
+                    .bind(now.secs())
+                    .execute(&self.0)
+                    .await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM portal_passwords WHERE user_id = ?").bind(user.0).execute(&self.0).await?;
+            }
+        }
         Ok(())
     }
 }

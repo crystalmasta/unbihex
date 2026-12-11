@@ -335,6 +335,10 @@ pub trait AccessRepo: Send + Sync {
     async fn delete_device(&self, user: UserId, id: i64) -> Result<bool>;
     async fn portal_session(&self, id: &str) -> Result<Option<PortalSession>>;
     async fn save_portal_session(&self, s: &PortalSession) -> Result<()>;
+    /// The user's portal password (bcrypt), if set.
+    async fn portal_password(&self, user: UserId) -> Result<Option<PasswordHash>>;
+    /// `None` removes it.
+    async fn set_portal_password(&self, user: UserId, hash: Option<&PasswordHash>, now: UnixTime) -> Result<()>;
 }
 
 /// Panel-wide settings, stored as JSON by key.

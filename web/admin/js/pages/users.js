@@ -128,6 +128,11 @@ async function openUser(id, plans, reload) {
           if (gb && await attempt(() => post('/users/bulk', { ids: [id], action: 'add_traffic', bytes: gbToBytes(gb) })) !== undefined) done('Трафик изменён');
         } }, 'Добавить трафик'),
         h('button', { onclick: async () => {
+          const p = window.prompt('Пароль для входа в портал (от 8 символов; пусто — убрать):', '');
+          if (p === null) return;
+          if (await attempt(() => post(`/users/${id}/portal-password`, { password: p || null })) !== undefined) toast(p ? 'Пароль портала задан' : 'Пароль портала убран');
+        } }, 'Пароль портала'),
+        h('button', { onclick: async () => {
           if (confirmDo('Новые ключи: клиенту нужно обновить подписку. Продолжить?') && await attempt(() => post(`/users/${id}/revoke`))) done('Ключи заменены');
         } }, 'Новые ключи'),
         h('button.danger', { onclick: async () => {

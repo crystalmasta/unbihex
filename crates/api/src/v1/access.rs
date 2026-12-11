@@ -15,6 +15,7 @@ pub fn routes() -> Router<Shared> {
         .route("/users/{id}/subscriptions", get(links))
         .route("/users/{id}/subscriptions/reissue", post(reissue))
         .route("/users/{id}/subscriptions/qr", get(qr))
+        .route("/users/{id}/portal-password", post(portal_password))
         .route("/users/{id}/devices", get(devices))
         .route("/users/{id}/devices/{did}", delete(delete_device))
         .route("/settings", get(get_settings).put(put_settings))
@@ -62,4 +63,10 @@ async fn qr(State(app): State<Shared>, Auth(actor): Auth, Path(id): Path<i64>) -
     let link = app.user_subscriptions(&actor, UserId(id)).await?.into_iter().next().ok_or_else(|| panel_app::AppError::not_found("No subscription link"))?;
     let svg = dto::qr_svg(&link)?;
     Ok(Json(dto::QrView { link, svg }))
+}
+
+/// Sets or (with `null`) removes the user's portal password; 204.
+async fn portal_password(State(app): State<Shared>, Auth(actor): Auth, Path(id): Path<i64>, Json(b): Json<dto::PortalPasswordBody>) -> ApiResult<axum::http::StatusCode> {
+    app.set_user_portal_password(&actor, UserId(id), b.password.as_deref()).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }

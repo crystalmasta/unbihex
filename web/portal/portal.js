@@ -79,6 +79,24 @@ function loginView(info) {
     } catch (ex) { err.textContent = ex.message; }
   });
   const card = h('div.card.login', form);
+  if (info.password_login) {
+    const perr = h('div.muted');
+    const pform = h('form',
+      info.link_login && h('div.muted', 'или по имени и паролю'),
+      h('label', 'Имя', h('input', { name: 'username', autocomplete: 'username', required: true })),
+      h('label', 'Пароль', h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true })),
+      h('button.primary', { type: 'submit' }, 'Войти'), perr);
+    pform.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(pform);
+      try {
+        const r = await call('POST', '/login/password', { username: f.get('username'), password: f.get('password') });
+        localStorage.setItem(KEY, r.token);
+        start();
+      } catch (ex) { perr.textContent = ex.message; }
+    });
+    card.append(pform);
+  }
   if (info.telegram_login && info.telegram_bot) {
     // Redirect mode: Telegram comes back to this page with the signed fields in the query.
     const s = document.createElement('script');
@@ -89,7 +107,7 @@ function loginView(info) {
     s.setAttribute('data-auth-url', `${location.origin}/portal/`);
     card.append(h('div.muted', 'или'), s);
   }
-  if (!info.link_login && !info.telegram_login) card.append(h('div.muted', 'Вход в портал выключен.'));
+  if (!info.link_login && !info.telegram_login && !info.password_login) card.append(h('div.muted', 'Вход в портал выключен.'));
   if (info.support_url) card.append(h('div', h('a', { href: info.support_url, target: '_blank', rel: 'noopener' }, 'Поддержка')));
   app.replaceChildren(h('div.center', card));
 }
@@ -119,6 +137,16 @@ async function dashboard(info) {
         if (!window.confirm('Старая ссылка перестанет работать на всех устройствах. Продолжить?')) return;
         try { await call('POST', '/subscription/reissue'); toast('Новая ссылка готова'); start(); } catch (ex) { toast(ex.message, true); }
       } }, 'Получить новую ссылку'))),
+    info.password_login && h('div.card', h('h2', 'Пароль для входа'),
+      h('div.row',
+        h('input', { id: 'newpass', type: 'password', placeholder: 'новый пароль, от 8 символов', autocomplete: 'new-password' }),
+        h('button', { onclick: async () => {
+          const v = document.getElementById('newpass').value;
+          try { await call('POST', '/password', { password: v }); toast('Пароль сохранён'); } catch (ex) { toast(ex.message, true); }
+        } }, 'Сохранить'),
+        h('button.danger', { onclick: async () => {
+          try { await call('POST', '/password', { password: null }); toast('Пароль убран'); } catch (ex) { toast(ex.message, true); }
+        } }, 'Убрать'))),
     h('div.card', h('h2', 'Устройства'),
       devices.length === 0 ? h('div.muted', 'Пока ни одного') : devices.map((d) => h('div.row',
         h('span.grow', [d.model, d.os, d.os_version].filter(Boolean).join(' · ') || d.user_agent || 'устройство',

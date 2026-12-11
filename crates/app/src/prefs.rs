@@ -28,6 +28,8 @@ pub struct PanelSettings {
     pub portal_link_login: bool,
     /// Users log into the portal with Telegram (needs the bot token and the users' `telegram_id`).
     pub portal_telegram_login: bool,
+    /// Users log into the portal with their name and a password they or an admin set.
+    pub portal_password_login: bool,
     /// The bot's name without `@`, for the Telegram Login Widget of the portal.
     pub telegram_bot_username: Option<String>,
     /// Remind users at these percents of their traffic used (1–99).
@@ -54,6 +56,7 @@ impl Default for PanelSettings {
             announcements: Vec::new(),
             portal_link_login: true,
             portal_telegram_login: false,
+            portal_password_login: false,
             telegram_bot_username: None,
             remind_usage_percent: vec![80, 95],
             remind_days_left: vec![3, 1],

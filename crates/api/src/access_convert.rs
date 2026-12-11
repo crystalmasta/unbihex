@@ -73,6 +73,7 @@ pub fn portal_info_view(s: &PanelSettings) -> PortalInfoView {
         announcements: s.announcements.clone(),
         link_login: s.portal_link_login,
         telegram_login: s.portal_telegram_login,
+        password_login: s.portal_password_login,
         telegram_bot: s.telegram_bot_username.clone(),
     }
 }
