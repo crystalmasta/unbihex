@@ -22,6 +22,14 @@ tokio::task_local! {
 /// Answers with a 5xx status since start (for the error-spike alarm).
 static SERVER_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Every answer since start.
+static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many requests both listeners answered since start.
+pub fn requests() -> u64 {
+    REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// How many 5xx answers both listeners gave since start.
 pub fn server_errors() -> u64 {
     SERVER_ERRORS.load(std::sync::atomic::Ordering::Relaxed)
@@ -45,6 +53,7 @@ async fn request_scope(req: Request, next: Next) -> Response {
     let mut resp = REQUEST_ID.scope(id.clone(), next.run(req)).instrument(span.clone()).await;
     let status = resp.status();
     let ms = started.elapsed().as_millis() as u64;
+    REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     span.in_scope(|| {
         if status.is_server_error() {
             SERVER_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

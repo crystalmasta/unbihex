@@ -395,3 +395,25 @@ pub trait LegacyRepo: Send + Sync {
     async fn set_marzban_user(&self, user: UserId, revoked_at: Option<UnixTime>) -> Result<()>;
     async fn forget_marzban_user(&self, user: UserId) -> Result<()>;
 }
+
+/// What the database says for the metrics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DbMetrics {
+    /// `(status, users)` for every status that has users.
+    pub users_by_status: Vec<(String, i64)>,
+    /// Sum of `used_traffic` (since the last resets) of every user.
+    pub used_traffic: i64,
+    /// Sum of `lifetime_traffic` of every user.
+    pub lifetime_traffic: i64,
+    pub deliveries_pending: i64,
+    pub deliveries_failed: i64,
+    /// Outbox rows the core sync has not taken yet.
+    pub outbox_lag: i64,
+    pub nodes_enabled: i64,
+    pub nodes_connected: i64,
+}
+
+#[async_trait]
+pub trait MetricsRepo: Send + Sync {
+    async fn snapshot(&self) -> Result<DbMetrics>;
+}

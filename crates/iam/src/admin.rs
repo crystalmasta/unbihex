@@ -308,6 +308,19 @@ impl Admin {
         self.events.push(IamEvent::TotpDisabled { admin: self.s.id });
         Ok(())
     }
+
+    /// Turns TOTP off without a code: only for whoever runs the panel on its server (a lost
+    /// phone). False when it was off.
+    pub fn reset_totp(&mut self, now: UnixTime) -> bool {
+        if !self.s.totp_enabled && self.s.totp_secret.is_none() {
+            return false;
+        }
+        self.s.totp_enabled = false;
+        self.s.totp_secret = None;
+        self.s.updated_at = now;
+        self.events.push(IamEvent::TotpDisabled { admin: self.s.id });
+        true
+    }
 }
 
 #[cfg(test)]
