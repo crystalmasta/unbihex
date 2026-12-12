@@ -1,0 +1,32 @@
+[package]
+name = "panel-api"
+description = "HTTP layer of the Unbihex panel: API v1 on the admin listener, the public listener, DTOs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["macros"] }
+panel-app = { path = "../app" }
+panel-catalog = { path = "../catalog" }
+panel-iam = { path = "../iam" }
+panel-kernel = { path = "../kernel" }
+panel-network = { path = "../network" }
+parking_lot = "0.12"
+panel-subscribers = { path = "../subscribers" }
+rand = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+tower-http = { version = "0.6", features = ["catch-panic"] }
+tracing = "0.1"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }

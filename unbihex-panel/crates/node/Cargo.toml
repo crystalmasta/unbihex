@@ -1,0 +1,29 @@
+[package]
+name = "unbihex-node"
+description = "A server that runs the Unbihex core for the panel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "unbihex-node"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+panel-app = { path = "../app" }
+panel-core-local = { path = "../core-local" }
+panel-node-proto = { path = "../node-proto" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system", "network"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

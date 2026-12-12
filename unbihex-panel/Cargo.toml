@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "BUSL-1.1"
+authors = ["Crystalmasta (https://github.com/crystalmasta)"]
+
+# unbihex-engine (the core, used by panel-core-local) builds against patched crates; patches
+# apply only from the workspace root, so they are repeated here.
+[patch.crates-io]
+rustls = { path = "../unbihex/unbihex-engine/vendor/rustls" }
+ipstack = { path = "../unbihex/unbihex-engine/vendor/ipstack" }
+h2 = { path = "../unbihex/unbihex-engine/vendor/h2" }
+h3 = { path = "../unbihex/unbihex-engine/vendor/h3" }

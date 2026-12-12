@@ -1,0 +1,48 @@
+[package]
+name = "unbihex-panel"
+description = "Unbihex panel: users, subscriptions and nodes for the Unbihex core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "unbihex-panel"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+rpassword = "7"
+clap = { version = "4", features = ["derive"] }
+panel-api = { path = "../api" }
+panel-app = { path = "../app" }
+panel-core-local = { path = "../core-local" }
+panel-core-remote = { path = "../core-remote" }
+panel-infra = { path = "../infra" }
+panel-kernel = { path = "../kernel" }
+panel-network = { path = "../network" }
+sqlx = { version = "0.8", default-features = false, features = ["sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+[dev-dependencies]
+base64 = "0.22"
+sha2 = "0.10"
+http-body-util = "0.1"
+rcgen = "0.14"
+rustls-pki-types = "1"
+uuid = "1"
+unbihex-engine = { path = "../../../unbihex/unbihex-engine", features = ["server", "test-util"] }
+async-trait = "0.1"
+panel-iam = { path = "../iam" }
+panel-network = { path = "../network" }
+panel-node-proto = { path = "../node-proto" }
+unbihex-node = { path = "../node" }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util"] }
+tower = { version = "0.5", features = ["util"] }

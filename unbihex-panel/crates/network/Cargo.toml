@@ -1,0 +1,13 @@
+[package]
+name = "panel-network"
+description = "Network context of the Unbihex panel: inbounds of the core and the hosts clients reach them by"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+base64 = "0.22"
+panel-kernel = { path = "../kernel" }
+thiserror = "2"
