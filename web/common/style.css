@@ -45,6 +45,9 @@ button:disabled { opacity: .5; cursor: default; }
 .chart { display: flex; align-items: flex-end; gap: 3px; height: 120px; } .chart i { flex: 1; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 1px; }
 .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 10; }
 .modal { background: var(--panel); border-radius: var(--radius); padding: 20px; width: min(720px, 94vw); max-height: 90vh; overflow: auto; }
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.modal-x { background: none; border: 0; color: var(--muted, inherit); font-size: 22px; line-height: 1; padding: 4px 8px; cursor: pointer; }
+.modal-x:hover { color: inherit; }
 .toast { position: fixed; right: 16px; bottom: 16px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 8px; z-index: 20; }
 .toast.bad { background: var(--bad); color: #fff; }
 .center { min-height: 100vh; display: grid; place-items: center; padding: 16px; }

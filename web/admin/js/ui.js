@@ -38,12 +38,20 @@ export async function attempt(f) {
   try { return await f(); } catch (e) { toast(e.message || String(e), true); return undefined; }
 }
 
-/** A modal with `content`; returns `close()`. Clicking outside closes it. */
+/** A modal with `content`; returns `close()`. A click outside, Esc, × and leaving the page close it. */
 export function modal(title, content) {
   const back = h('div.modal-back');
-  const close = () => back.remove();
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const close = () => {
+    back.remove();
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('hashchange', close);
+  };
   back.addEventListener('click', (e) => { if (e.target === back) close(); });
-  back.append(h('div.modal', h('h2', title), content));
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('hashchange', close);
+  const x = h('button.modal-x', { type: 'button', title: 'Закрыть', onclick: close }, '×');
+  back.append(h('div.modal', h('div.modal-head', h('h2', title), x), content));
   document.body.append(back);
   return close;
 }
