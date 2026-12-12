@@ -1,6 +1,6 @@
 # Unbihex Client
 
-[Русский](README.md) · **English**
+[Русский](README.md) · **English** · [中文](README.zh.md)
 
 A VPN client for subscriptions, built on its own **Unbihex** engine (the `../unbihex-engine` folder next to it).
 One code base for Windows, Linux, macOS, Android and iOS: the logic is in Rust, the UI is HTML/JS inside Tauri 2.

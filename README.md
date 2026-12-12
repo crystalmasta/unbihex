@@ -1,6 +1,6 @@
 # Unbihex
 
-**Русский** · [English](README.en.md)
+**Русский** · [English](README.en.md) · [中文](README.zh.md)
 
 VPN-клиент для подписок на собственном сетевом ядре на Rust. Совместим с серверами Xray:
 VLESS (TLS, REALITY, XTLS Vision, XHTTP, WebSocket, HTTPUpgrade, gRPC), VMess (TCP, TLS, WebSocket, HTTPUpgrade,
@@ -31,9 +31,11 @@ Windows SmartScreen может предупредить о неизвестно�
 |---|---|
 | [`unbihex-client`](unbihex-client) | приложение на Tauri 2: подписки, серверы, системный прокси, TUN, Android VpnService, iOS Packet Tunnel; консольный клиент `unbihex-cli` |
 | [`unbihex-engine`](unbihex-engine) | ядро: TUN, маршрутизация, DNS с fake-IP, протоколы; описано в `SPEC.md` |
+| [`unbihex-panel`](unbihex-panel) | панель управления VPN-сервисом на этом ядре: пользователи, тарифы, подписки, узлы, трафик, уведомления; серверы VLESS, Trojan, VMess и Shadowsocks 2022. Описана в [`unbihex-panel/README.md`](unbihex-panel/README.md) |
 | [`test_server`](test_server) | тестовый VLESS / REALITY-сервер на том же ядре: своя пара «клиент ↔ сервер» для тестов и замеров прохождения трафика. Не для обслуживания пользователей |
 
-Клиент и тестовый сервер подключают ядро по относительному пути `../unbihex-engine`, поэтому папки лежат рядом.
+Клиент, панель и тестовый сервер подключают ядро по относительному пути `../unbihex-engine`, поэтому папки лежат рядом:
+для сборки любой из них нужен весь репозиторий.
 Сборка, тесты и готовые установщики описаны в [`unbihex-client/README.md`](unbihex-client/README.md),
 устройство ядра — в [`unbihex-engine/SPEC.md`](unbihex-engine/SPEC.md), планы — в [`unbihex-client/ROADMAP.md`](unbihex-client/ROADMAP.md).
 
@@ -71,7 +73,7 @@ Windows SmartScreen может предупредить о неизвестно�
 Лицензия — Business Source License 1.1, текст в [`LICENSE`](LICENSE), пересказ на русском —
 [`LICENSE.ru.md`](LICENSE.ru.md). Бесплатно для физических лиц и организаций без выручки;
 любой организации с выручкой для использования в своей инфраструктуре или продуктах нужна платная лицензия.
-Каждая версия через четыре года после выхода переходит на Mozilla Public License 2.0; версии до клиента 0.2.6,
+Лицензия распространяется и на панель. Каждая версия через четыре года после выхода переходит на Mozilla Public License 2.0; версии до клиента 0.2.6,
 ядра 0.1.6 и test_server 0.0.2 включительно уже выпущены под ней.
 Об уязвимостях сообщайте приватно, как описано в [`SECURITY.md`](SECURITY.md).
 Как прислать изменения — [`CONTRIBUTING.md`](CONTRIBUTING.md); авторы PR один раз принимают [CLA](CLA.md).

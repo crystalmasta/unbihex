@@ -1,6 +1,6 @@
 # Unbihex
 
-[Русский](README.md) · **English**
+[Русский](README.md) · **English** · [中文](README.zh.md)
 
 A VPN client for subscriptions, built on its own network engine written in Rust. Works with Xray servers:
 VLESS (TLS, REALITY, XTLS Vision, XHTTP, WebSocket, HTTPUpgrade, gRPC), VMess (TCP, TLS, WebSocket, HTTPUpgrade,
@@ -31,9 +31,11 @@ File checksums are in `SHA256SUMS.txt` of the same release.
 |---|---|
 | [`unbihex-client`](unbihex-client) | the Tauri 2 app: subscriptions, servers, system proxy, TUN, Android VpnService, iOS Packet Tunnel; the `unbihex-cli` console client |
 | [`unbihex-engine`](unbihex-engine) | the engine: TUN, routing, fake-IP DNS, protocols; described in `SPEC.md` |
+| [`unbihex-panel`](unbihex-panel) | a management panel for a VPN service on this engine: users, plans, subscriptions, nodes, traffic, notifications; VLESS, Trojan, VMess and Shadowsocks 2022 servers. See [`unbihex-panel/README.en.md`](unbihex-panel/README.en.md) |
 | [`test_server`](test_server) | a test VLESS / REALITY server on the same engine: your own client ↔ server pair for tests and traffic measurements. Not for serving users |
 
-The client and the test server link the engine by the relative path `../unbihex-engine`, so the folders sit side by side.
+The client, the panel and the test server link the engine by the relative path `../unbihex-engine`, so the folders sit side
+by side: building any of them needs the whole repository.
 Building, tests and installers are described in [`unbihex-client/README.en.md`](unbihex-client/README.en.md),
 the engine design in [`unbihex-engine/SPEC.en.md`](unbihex-engine/SPEC.en.md), the plans in
 [`unbihex-client/ROADMAP.en.md`](unbihex-client/ROADMAP.en.md).
@@ -71,7 +73,7 @@ Thanks to everyone who helped the project with code, ideas and bug reports:
 © 2026 Crystalmasta — https://github.com/crystalmasta.
 License — Business Source License 1.1, see [`LICENSE`](LICENSE). Free for individuals and for organizations
 without revenue; any organization with revenue needs a paid license to use it in its infrastructure or
-products. Each version becomes Mozilla Public License 2.0 four years after its release; the versions up to
+products. The license covers the panel too. Each version becomes Mozilla Public License 2.0 four years after its release; the versions up to
 client 0.2.6, engine 0.1.6 and test_server 0.0.2 were released under it already.
 Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
 To send changes see [`CONTRIBUTING.md`](CONTRIBUTING.md); pull request authors accept the [CLA](CLA.md) once.

@@ -1,5 +1,5 @@
 //! unbihex-panel: users, subscriptions and nodes for the Unbihex core (see PLAN.md and
-//! docs/ARCHITECTURE.md). This crate is the composition root: it reads the settings, builds the
+//! SPEC.md). This crate is the composition root: it reads the settings, builds the
 //! app from the infrastructure adapters and runs the two listeners — the admin one (API v1)
 //! and the public one (subscriptions, client portal), so nothing of the admin side is
 //! reachable from the internet.

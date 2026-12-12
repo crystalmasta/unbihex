@@ -1,6 +1,6 @@
 # Unbihex plans (draft, 23.10.2026)
 
-[Русский](ROADMAP.md) · **English**
+[Русский](ROADMAP.md) · **English** · [中文](ROADMAP.zh.md)
 
 Unbihex is a client for desktop, Android and iOS on its own engine.
 

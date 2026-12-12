@@ -1,6 +1,6 @@
 # test_server
 
-[Русский](README.md) · **English**
+[Русский](README.md) · **English** · [中文](README.zh.md)
 
 The Unbihex test server: a VLESS server on the same engine as the client. It lets you run your own
 client ↔ server pair and watch how traffic gets through: handshake latency, speed on long paths, how REALITY,

@@ -1,6 +1,6 @@
 # Планы Unbihex (черновик, 23.10.2026)
 
-**Русский** · [English](ROADMAP.en.md)
+**Русский** · [English](ROADMAP.en.md) · [中文](ROADMAP.zh.md)
 
 Unbihex — клиент для ПК, Android и iOS на собственном ядре.
 

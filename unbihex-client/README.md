@@ -1,6 +1,6 @@
 # Unbihex Client
 
-**Русский** · [English](README.en.md)
+**Русский** · [English](README.en.md) · [中文](README.zh.md)
 
 VPN-клиент для подписок на собственном ядре **Unbihex** (папка `../unbihex-engine` рядом).
 Один код для Windows, Linux, macOS, Android и iOS: логика на Rust, интерфейс на HTML/JS внутри Tauri 2.

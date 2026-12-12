@@ -1,6 +1,6 @@
 # Unbihex Engine — specification
 
-[Русский](SPEC.md) · **English**
+[Русский](SPEC.md) · **English** · [中文](SPEC.zh.md)
 
 Engine 0.1.14, crate `unbihex-engine`, Rust edition 2024 (stable, ≥ 1.88).
 This document describes the **behaviour and interfaces** of the engine. Wire formats come from public specifications,
