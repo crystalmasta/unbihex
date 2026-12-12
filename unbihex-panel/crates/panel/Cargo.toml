@@ -37,7 +37,7 @@ http-body-util = "0.1"
 rcgen = "0.14"
 rustls-pki-types = "1"
 uuid = "1"
-unbihex-engine = { path = "../../../unbihex/unbihex-engine", features = ["server", "test-util"] }
+unbihex-engine = { path = "../../../unbihex-engine", features = ["server", "test-util"] }
 async-trait = "0.1"
 panel-iam = { path = "../iam" }
 panel-network = { path = "../network" }

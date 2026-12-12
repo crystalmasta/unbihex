@@ -15,7 +15,7 @@ panel-network = { path = "../network" }
 serde_json = "1"
 tokio = { version = "1", features = ["sync"] }
 tracing = "0.1"
-unbihex-engine = { path = "../../../unbihex/unbihex-engine", features = ["server"] }
+unbihex-engine = { path = "../../../unbihex-engine", features = ["server"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

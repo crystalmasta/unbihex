@@ -1,8 +1,10 @@
 name: Checks
 on:
   pull_request:
+    paths-ignore: ['unbihex-panel/**', '.github/workflows/panel.yml']
   push:
     branches: [main]
+    paths-ignore: ['unbihex-panel/**', '.github/workflows/panel.yml']
 permissions:
   contents: read
 concurrency:

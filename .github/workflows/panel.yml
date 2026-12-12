@@ -1,0 +1,35 @@
+name: Panel
+on:
+  pull_request:
+    paths: ['unbihex-panel/**', 'unbihex-engine/**', '.github/workflows/panel.yml']
+  push:
+    branches: [main]
+    paths: ['unbihex-panel/**', 'unbihex-engine/**', '.github/workflows/panel.yml']
+permissions:
+  contents: read
+concurrency:
+  group: panel-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy
+          rustup override set 1.99.1
+      - name: Clippy
+        working-directory: unbihex-panel
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        working-directory: unbihex-panel
+        run: cargo test --locked --workspace

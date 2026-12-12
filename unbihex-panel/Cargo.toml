@@ -11,7 +11,7 @@ authors = ["Crystalmasta (https://github.com/crystalmasta)"]
 # unbihex-engine (the core, used by panel-core-local) builds against patched crates; patches
 # apply only from the workspace root, so they are repeated here.
 [patch.crates-io]
-rustls = { path = "../unbihex/unbihex-engine/vendor/rustls" }
-ipstack = { path = "../unbihex/unbihex-engine/vendor/ipstack" }
-h2 = { path = "../unbihex/unbihex-engine/vendor/h2" }
-h3 = { path = "../unbihex/unbihex-engine/vendor/h3" }
+rustls = { path = "../unbihex-engine/vendor/rustls" }
+ipstack = { path = "../unbihex-engine/vendor/ipstack" }
+h2 = { path = "../unbihex-engine/vendor/h2" }
+h3 = { path = "../unbihex-engine/vendor/h3" }
