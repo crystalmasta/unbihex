@@ -139,7 +139,6 @@ this affects. Marzban subscription links keep working until the user's link is r
 
 - [`SPEC.en.md`](SPEC.en.md) — how the panel works: architecture, data, background jobs, API, formats, nodes,
   security.
-- [`PLAN.md`](PLAN.md) — the original plan and development stages (in Russian).
 
 ## Limitations
 
