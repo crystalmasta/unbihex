@@ -18,7 +18,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::tls::TlsClient;
@@ -54,9 +54,19 @@ struct Connection {
     _http: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
     _driver: Task,
     _datagrams: Option<Task>,
+    /// For a chained server: `true` once the hop under the QUIC connection is dead.
+    hop_dead: Option<watch::Receiver<bool>>,
     udp_enabled: bool,
     sessions: Sessions,
     next_session: AtomicU32,
+}
+
+impl Connection {
+    /// The hop under a chained connection failed: the connection is dead even
+    /// though quinn has not noticed yet.
+    fn hop_is_dead(&self) -> bool {
+        self.hop_dead.as_ref().is_some_and(|w| *w.borrow())
+    }
 }
 
 impl Drop for Connection {
@@ -181,7 +191,7 @@ impl Hysteria2Outbound {
         if let Some(conn) = cached
             .connection
             .as_ref()
-            .filter(|c| c.quic.close_reason().is_none())
+            .filter(|c| c.quic.close_reason().is_none() && !c.hop_is_dead())
         {
             return Ok(conn.clone());
         }
@@ -224,6 +234,7 @@ impl Hysteria2Outbound {
     async fn dial(&self, addr: Option<std::net::SocketAddr>) -> Result<Connection> {
         use quinn::Runtime;
         let runtime = Arc::new(quinn::TokioRuntime);
+        let mut hop_dead = None;
         let (mut socket, addr): (Arc<dyn quinn::AsyncUdpSocket>, _) = match addr {
             Some(addr) => {
                 // Protect/pin the UDP socket BEFORE handing it to Quinn. Endpoint::client
@@ -239,6 +250,7 @@ impl Hysteria2Outbound {
                 let hop = self.server.via.as_ref().map(|v| v.outbound().tag().to_string());
                 let socket = chain_socket::ChainUdpSocket::new(stream, virt, overhead)
                     .map_err(|e| e.in_hop(hop.as_deref().unwrap_or_default()))?;
+                hop_dead = Some(socket.dead_watch());
                 (socket, virt)
             }
         };
@@ -272,6 +284,7 @@ impl Hysteria2Outbound {
             _http: http,
             _driver: driver,
             _datagrams: None,
+            hop_dead,
             udp_enabled: false,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             next_session: AtomicU32::new(rand::random()),

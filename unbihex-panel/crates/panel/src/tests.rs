@@ -536,6 +536,20 @@ mod core_e2e {
         call(admin, "GET", &format!("/api/v1/users/{id}"), Some(t), None).await.1
     }
 
+    /// The user after traffic collection, once `used_traffic` reaches `bytes` (for up to 5 s):
+    /// the relay counts the bytes it wrote back only after the client may already have read them.
+    async fn user_after_usage(app: &Shared, admin: &Router, t: &str, id: i64, bytes: u64) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            app.collect_usage().await.unwrap();
+            let u = get_user(admin, t, id).await;
+            if u["used_traffic"] == bytes || tokio::time::Instant::now() > deadline {
+                return u;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_core_follows_the_panel() {
         let (admin, _public, app) = app().await;
@@ -572,8 +586,7 @@ mod core_e2e {
         assert_eq!(back, vec![7u8; 1000]);
 
         // Its traffic reaches the user; it is online while the connection is open.
-        app.collect_usage().await.unwrap();
-        let u = get_user(&admin, &t, id).await;
+        let u = user_after_usage(&app, &admin, &t, id, 2000).await;
         assert_eq!(u["used_traffic"], 2000, "1000 up and 1000 down");
         assert!(u["online_at"].as_i64().is_some());
         let (_, online) = call(&admin, "GET", "/api/v1/system/online", Some(&t), None).await;
@@ -656,8 +669,7 @@ mod core_e2e {
         let mut back = vec![0u8; 700];
         tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back)).await.unwrap().unwrap();
         assert_eq!(back, vec![3u8; 700]);
-        app.collect_usage().await.unwrap();
-        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 1400);
+        assert_eq!(user_after_usage(&app, &admin, &t, id, 1400).await["used_traffic"], 1400);
 
         let (_, links) = call(&admin, "GET", &format!("/api/v1/users/{id}/subscriptions"), Some(&t), None).await;
         let link = links["links"][0].as_str().unwrap().to_owned();
@@ -738,8 +750,7 @@ mod core_e2e {
         let _ = child.wait();
         got.unwrap().unwrap();
         assert_eq!(back, vec![8u8; 600]);
-        app.collect_usage().await.unwrap();
-        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 1200);
+        assert_eq!(user_after_usage(&app, &admin, &t, id, 1200).await["used_traffic"], 1200);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -782,8 +793,7 @@ mod core_e2e {
         let mut back = vec![0u8; 500];
         tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back)).await.unwrap().unwrap();
         assert_eq!(back, vec![6u8; 500]);
-        app.collect_usage().await.unwrap();
-        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 1000);
+        assert_eq!(user_after_usage(&app, &admin, &t, id, 1000).await["used_traffic"], 1000);
         let (_, links) = call(&admin, "GET", &format!("/api/v1/users/{id}/subscriptions"), Some(&t), None).await;
         assert!(links["links"][0].is_string());
         let shared = app.user_share_links(&panel_app::Actor { admin: app.cli_admins().await.unwrap().remove(0), session: String::new(), ip: None }, panel_kernel::UserId(id)).await.unwrap();
@@ -858,8 +868,7 @@ mod core_e2e {
         let mut back = vec![0u8; 1000];
         tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back)).await.unwrap().unwrap();
 
-        app.collect_usage().await.unwrap();
-        assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 4000, "2000 bytes times 2");
+        assert_eq!(user_after_usage(&app, &admin, &t, id, 4000).await["used_traffic"], 4000, "2000 bytes times 2");
         app.collect_usage().await.unwrap();
         assert_eq!(get_user(&admin, &t, id).await["used_traffic"], 4000, "a batch counts once");
 

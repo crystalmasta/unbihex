@@ -122,6 +122,12 @@ impl ChainUdpSocket {
         }))
     }
 
+    /// Turns `true` once the hop fails or closes the flow. quinn only learns of it
+    /// at its idle timeout, so a cached connection must be checked against this.
+    pub(crate) fn dead_watch(&self) -> watch::Receiver<bool> {
+        self.shared.dead_tx.subscribe()
+    }
+
     /// How many datagrams were cut to fit the receive buffer.
     #[cfg(test)]
     fn truncated(&self) -> u64 {
