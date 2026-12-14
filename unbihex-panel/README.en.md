@@ -54,6 +54,8 @@ Interop tests with a real client run when sing-box is given: `SINGBOX_BIN=/path/
 
 ## Running
 
+> A step-by-step install on a server, from a clean VPS to the first user, is in [`INSTALL.en.md`](INSTALL.en.md).
+
 ```sh
 export OWNER_USERNAME=admin
 export OWNER_PASSWORD='a-long-password'
@@ -137,6 +139,8 @@ this affects. Marzban subscription links keep working until the user's link is r
 
 ## Documentation
 
+- [`INSTALL.en.md`](INSTALL.en.md) — a step-by-step install on a VPS: a ready binary or a build with Rust
+  installed, systemd, HTTPS for subscriptions, nodes, common problems.
 - [`SPEC.en.md`](SPEC.en.md) — how the panel works: architecture, data, background jobs, API, formats, nodes,
   security.
 

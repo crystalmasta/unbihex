@@ -50,6 +50,8 @@ cargo test --workspace
 
 ## 运行
 
+> 在服务器上从全新 VPS 到第一个用户的逐步安装见 [`INSTALL.zh.md`](INSTALL.zh.md)。
+
 ```sh
 export OWNER_USERNAME=admin
 export OWNER_PASSWORD='一个足够长的密码'
@@ -129,6 +131,7 @@ Trojan 密钥，以及后续套餐队列。Marzban 数据库以只读方式打�
 
 ## 文档
 
+- [`INSTALL.zh.md`](INSTALL.zh.md)：在 VPS 上逐步安装，包括现成的二进制文件或安装 Rust 后编译、systemd、订阅的 HTTPS、节点和常见问题。
 - [`SPEC.zh.md`](SPEC.zh.md)：面板的工作原理，包括架构、数据、后台任务、API、格式、节点和安全。
 
 ## 限制

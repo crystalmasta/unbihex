@@ -53,6 +53,8 @@ cargo test --workspace
 
 ## Запуск
 
+> Пошаговая установка на сервер, от чистого VPS до первого пользователя, — в [`INSTALL.md`](INSTALL.md).
+
 ```sh
 export OWNER_USERNAME=admin
 export OWNER_PASSWORD='длинный-пароль'
@@ -136,6 +138,8 @@ unbihex-panel import-marzban /var/lib/marzban/db.sqlite3
 
 ## Документация
 
+- [`INSTALL.md`](INSTALL.md) — установка на VPS по шагам: готовый бинарник или сборка с установкой Rust, systemd,
+  HTTPS для подписок, узлы, частые проблемы.
 - [`SPEC.md`](SPEC.md) — устройство панели: архитектура, данные, фоновые задачи, API, форматы, узлы, безопасность.
 
 ## Ограничения
